@@ -63,23 +63,41 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
-                <ImageView
-                    android:id="@+id/btnSettings"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
                     android:layout_alignParentEnd="true"
                     android:layout_centerVertical="true"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="Settings"
-                    android:padding="6dp"
-                    android:src="@drawable/ic_settings" />
+                    android:orientation="horizontal">
+
+                    <!-- Training Recipe Menu Button -->
+                    <ImageView
+                        android:id="@+id/btnOpenRecipes"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:layout_marginEnd="4dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Recipes"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_fitness_center" />
+
+                    <!-- Settings Button -->
+                    <ImageView
+                        android:id="@+id/btnSettings"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Settings"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_settings" />
+                </LinearLayout>
             </RelativeLayout>
 
             <!-- 1. Main Timer Card -->
             <androidx.cardview.widget.CardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="24dp"
+                android:layout_marginBottom="20dp"
                 app:cardBackgroundColor="@color/bg_card"
                 app:cardCornerRadius="24dp"
                 app:cardElevation="0dp"
@@ -93,11 +111,86 @@
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
                     android:paddingStart="24dp"
-                    android:paddingTop="28dp"
+                    android:paddingTop="24dp"
                     android:paddingEnd="24dp"
-                    android:paddingBottom="28dp">
+                    android:paddingBottom="24dp">
+
+                    <!-- Recipe Active Status Banner (Visible only in recipe mode) -->
+                    <LinearLayout
+                        android:id="@+id/layoutRecipeStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="16dp"
+                        android:background="@drawable/bg_card_inner"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
+                        <RelativeLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <TextView
+                                android:id="@+id/tvActiveRecipeName"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_alignParentStart="true"
+                                android:layout_centerVertical="true"
+                                android:layout_toStartOf="@+id/btnExitRecipe"
+                                android:text="懸垂 (チンニング)"
+                                android:textColor="@color/text_primary"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnExitRecipe"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_alignParentEnd="true"
+                                android:layout_centerVertical="true"
+                                android:background="?attr/selectableItemBackground"
+                                android:padding="4dp"
+                                android:text="終了"
+                                android:textColor="@color/status_red"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </RelativeLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tvRecipeStepBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_badge_set"
+                                android:paddingStart="8dp"
+                                android:paddingTop="3dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="3dp"
+                                android:text="SET 1 / 3"
+                                android:textColor="@color/accent_light"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvRecipeNextStep"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="10dp"
+                                android:layout_weight="1"
+                                android:text="次: インターバル 02:00"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </LinearLayout>
 
                     <TextView
+                        android:id="@+id/tvTimerLabel"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/label_timer"
@@ -110,7 +203,7 @@
                         android:id="@+id/tvTimerDisplay"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="6dp"
                         android:layout_marginBottom="4dp"
                         android:fontFamily="sans-serif-medium"
                         android:includeFontPadding="false"
@@ -124,7 +217,7 @@
                         android:id="@+id/tvSetTime"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="24dp"
+                        android:layout_marginBottom="20dp"
                         android:text="設定時間 : 30秒"
                         android:textColor="@color/text_tertiary"
                         android:textSize="14sp" />
@@ -178,7 +271,70 @@
                 </LinearLayout>
             </androidx.cardview.widget.CardView>
 
-            <!-- 2. Trigger Settings Section Header -->
+            <!-- 2. Recipe Quick Access Entry Card -->
+            <androidx.cardview.widget.CardView
+                android:id="@+id/cardRecipeBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackground"
+                app:cardBackgroundColor="@color/bg_card"
+                app:cardCornerRadius="20dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/card_stroke"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="16dp">
+
+                    <ImageView
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_marginEnd="12dp"
+                        android:contentDescription="Training Menu"
+                        android:src="@drawable/ic_fitness_center" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="トレーニングレシピ"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvRecipeCardDesc"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="懸垂・ベンチプレス等のセットメニューを管理"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="一覧 →"
+                        android:textColor="@color/accent_light"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </androidx.cardview.widget.CardView>
+
+            <!-- 3. Trigger Settings Section Header -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -207,6 +363,7 @@
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/tvTriggerDesc"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
@@ -224,7 +381,6 @@
                 app:cardBackgroundColor="@color/bg_card"
                 app:cardCornerRadius="20dp"
                 app:cardElevation="0dp"
-                app:cardPreventCornerOverlap="false"
                 app:strokeColor="@color/card_stroke"
                 app:strokeWidth="1dp">
 
@@ -251,6 +407,7 @@
                             android:src="@drawable/ic_volume_up" />
 
                         <TextView
+                            android:id="@+id/tvTriggerVolUpLabel"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
@@ -290,6 +447,7 @@
                             android:src="@drawable/ic_volume_down" />
 
                         <TextView
+                            android:id="@+id/tvTriggerVolDownLabel"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
@@ -308,15 +466,15 @@
                 </LinearLayout>
             </androidx.cardview.widget.CardView>
 
-            <!-- 3. Timer Duration Setting Card -->
+            <!-- 4. Timer Duration Setting Card (Standard Mode Only) -->
             <androidx.cardview.widget.CardView
+                android:id="@+id/cardStandardDuration"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="24dp"
                 app:cardBackgroundColor="@color/bg_card"
                 app:cardCornerRadius="20dp"
                 app:cardElevation="0dp"
-                app:cardPreventCornerOverlap="false"
                 app:strokeColor="@color/card_stroke"
                 app:strokeWidth="1dp">
 
@@ -390,14 +548,13 @@
                 </LinearLayout>
             </androidx.cardview.widget.CardView>
 
-            <!-- 4. Verification & Earphone Event Log Card (Live Testing) -->
+            <!-- 5. Verification & Earphone Event Log Card -->
             <androidx.cardview.widget.CardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 app:cardBackgroundColor="@color/bg_card"
                 app:cardCornerRadius="20dp"
                 app:cardElevation="0dp"
-                app:cardPreventCornerOverlap="false"
                 app:strokeColor="@color/card_stroke"
                 app:strokeWidth="1dp">
 
@@ -468,13 +625,13 @@
                     <TextView
                         android:id="@+id/tvLogConsole"
                         android:layout_width="match_parent"
-                        android:layout_height="120dp"
+                        android:layout_height="100dp"
                         android:background="@color/bg_dark"
                         android:fontFamily="monospace"
                         android:lineSpacingExtra="3dp"
                         android:padding="10dp"
                         android:scrollbars="vertical"
-                        android:text="[Ready] EarFunイヤホンの音量ボタンまたは端末音量キーを押して検知テストを行ってください。\n- KeyEvent (アプリ前面検知)\n- MediaSession (リモート音量検知)\n- ContentObserver (システム音量変化監視)"
+                        android:text="[Ready] EarFunイヤホンの音量ボタンまたは端末音量キーを押して検知テストを行ってください。"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">EarFun Trigger Timer</string>
+    <string name="app_name">Trigger Timer</string>
     <string name="app_subtitle">イヤホンの操作でタイマーをコントロール</string>
     
     <!-- Timer Section -->

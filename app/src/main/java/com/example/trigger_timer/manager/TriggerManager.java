@@ -535,12 +535,21 @@ public class TriggerManager {
 
         // Execute Timer actions if enabled in settings
         SettingsManager settings = SettingsManager.getInstance(appContext);
+        RecipeExecutionManager recipeExecutionManager = RecipeExecutionManager.getInstance(appContext);
         TimerManager timerManager = TimerManager.getInstance(appContext);
 
         if (event.getEventType() == TriggerEvent.EventType.VOLUME_UP && settings.isVolumeUpTriggerEnabled()) {
-            timerManager.start();
+            if (recipeExecutionManager.isRecipeActive()) {
+                recipeExecutionManager.handleVolumeUpTrigger();
+            } else {
+                timerManager.start();
+            }
         } else if (event.getEventType() == TriggerEvent.EventType.VOLUME_DOWN && settings.isVolumeDownTriggerEnabled()) {
-            timerManager.stop();
+            if (recipeExecutionManager.isRecipeActive()) {
+                recipeExecutionManager.handleVolumeDownTrigger();
+            } else {
+                timerManager.stop();
+            }
         }
 
         mainHandler.post(() -> {

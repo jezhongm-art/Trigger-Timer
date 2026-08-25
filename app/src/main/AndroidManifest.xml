@@ -27,6 +27,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.RecipeListActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.RecipeEditActivity"
+            android:exported="false" />
+
         <service
             android:name=".service.TimerService"
             android:exported="false"

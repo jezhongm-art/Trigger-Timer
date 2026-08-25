@@ -17,8 +17,10 @@ import androidx.core.app.NotificationCompat;
 
 import com.example.trigger_timer.MainActivity;
 import com.example.trigger_timer.R;
+import com.example.trigger_timer.manager.RecipeExecutionManager;
 import com.example.trigger_timer.manager.TimerManager;
 import com.example.trigger_timer.manager.TriggerManager;
+import com.example.trigger_timer.model.TrainingStep;
 
 public class TimerService extends Service implements TimerManager.TimerListener {
     private static final String TAG = "TimerService";
@@ -143,7 +145,12 @@ public class TimerService extends Service implements TimerManager.TimerListener 
 
     @Override
     public void onTimerStarted(int totalSeconds) {
-        updateNotification("タイマー動作中: " + totalSeconds + "秒", "イヤホン音量DOWNで停止");
+        RecipeExecutionManager rem = RecipeExecutionManager.getInstance(this);
+        if (rem.isRecipeActive() && rem.getActiveRecipe() != null) {
+            updateNotification(rem.getActiveRecipe().getName() + " - タイマー開始", "イヤホン音量DOWNで停止");
+        } else {
+            updateNotification("タイマー動作中: " + totalSeconds + "秒", "イヤホン音量DOWNで停止");
+        }
     }
 
     @Override
@@ -151,21 +158,37 @@ public class TimerService extends Service implements TimerManager.TimerListener 
         int minutes = remainingSeconds / 60;
         int seconds = remainingSeconds % 60;
         String timeStr = String.format(java.util.Locale.getDefault(), "%02d:%02d", minutes, seconds);
-        updateNotification("残り時間: " + timeStr, "イヤホン音量DOWNで停止");
+
+        RecipeExecutionManager rem = RecipeExecutionManager.getInstance(this);
+        if (rem.isRecipeActive() && rem.getActiveRecipe() != null) {
+            TrainingStep current = rem.getCurrentStep();
+            String stepStr = current != null ? current.getTitle() : "REST";
+            updateNotification(rem.getActiveRecipe().getName() + " [" + stepStr + "]", "残り時間: " + timeStr + " (音量DOWNで停止)");
+        } else {
+            updateNotification("残り時間: " + timeStr, "イヤホン音量DOWNで停止");
+        }
     }
 
     @Override
     public void onTimerStopped(int remainingSeconds) {
-        updateNotification("タイマー停止中", "イヤホン音量UPでスタート");
+        RecipeExecutionManager rem = RecipeExecutionManager.getInstance(this);
+        if (rem.isRecipeActive() && rem.getActiveRecipe() != null) {
+            updateNotification(rem.getActiveRecipe().getName() + " [一時停止]", "イヤホン音量UPで再開");
+        } else {
+            updateNotification("タイマー停止中", "イヤホン音量UPでスタート");
+        }
     }
 
     @Override
     public void onTimerFinished() {
-        updateNotification("タイマー終了！", "イヤホン音量UPで再スタート");
+        RecipeExecutionManager rem = RecipeExecutionManager.getInstance(this);
+        if (rem.isRecipeActive() && rem.getActiveRecipe() != null) {
+            updateNotification(rem.getActiveRecipe().getName() + " - インターバル終了", "次のセットへ進みます");
+        } else {
+            updateNotification("タイマー終了！", "イヤホン音量UPで再スタート");
+        }
     }
 
     @Override
-    public void onTimerStateChanged(TimerManager.TimerState newState) {
-        // Can be used for fine-grained background notification state if needed
-    }
+    public void onTimerStateChanged(TimerManager.TimerState newState) {}
 }

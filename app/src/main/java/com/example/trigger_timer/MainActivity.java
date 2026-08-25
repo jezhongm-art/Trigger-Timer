@@ -1,6 +1,7 @@
 package com.example.trigger_timer;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -8,6 +9,7 @@ import android.text.InputType;
 import android.text.method.ScrollingMovementMethod;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.View;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -17,18 +19,24 @@ import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.cardview.widget.CardView;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.example.trigger_timer.manager.RecipeExecutionManager;
+import com.example.trigger_timer.manager.RecipeManager;
 import com.example.trigger_timer.manager.SettingsManager;
 import com.example.trigger_timer.manager.TimerManager;
 import com.example.trigger_timer.manager.TriggerManager;
+import com.example.trigger_timer.model.StepType;
+import com.example.trigger_timer.model.TrainingRecipe;
+import com.example.trigger_timer.model.TrainingStep;
 import com.example.trigger_timer.model.TriggerEvent;
 import com.example.trigger_timer.service.TimerService;
+import com.example.trigger_timer.ui.RecipeListActivity;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
@@ -38,20 +46,34 @@ import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity implements
         TimerManager.TimerListener,
-        TriggerManager.TriggerListener {
+        TriggerManager.TriggerListener,
+        RecipeExecutionManager.RecipeExecutionListener {
 
     private static final String TAG = "MainActivity";
 
-    // UI Elements
+    // UI Elements - Top & Common
+    private ImageView btnOpenRecipes;
+    private ImageView btnSettings;
+    private CardView cardRecipeBanner;
+
+    // UI Elements - Timer & Recipe Banner
+    private LinearLayout layoutRecipeStatus;
+    private TextView tvActiveRecipeName;
+    private TextView tvRecipeStepBadge;
+    private TextView tvRecipeNextStep;
+    private TextView btnExitRecipe;
+    private TextView tvTimerLabel;
     private TextView tvTimerDisplay;
     private TextView tvSetTime;
     private MaterialButton btnStart;
     private MaterialButton btnStop;
+
+    // UI Elements - Settings Cards
     private MaterialSwitch switchVolumeUp;
     private MaterialSwitch switchVolumeDown;
+    private CardView cardStandardDuration;
     private LinearLayout btnDurationSelector;
     private TextView tvDurationSelected;
-    private ImageView btnSettings;
 
     // Live Verification & Console
     private TextView tvLastEventTitle;
@@ -63,6 +85,8 @@ public class MainActivity extends AppCompatActivity implements
     private TimerManager timerManager;
     private TriggerManager triggerManager;
     private SettingsManager settingsManager;
+    private RecipeExecutionManager recipeExecutionManager;
+    private RecipeManager recipeManager;
 
     private final ActivityResultLauncher<String> requestPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), isGranted -> {
@@ -87,6 +111,8 @@ public class MainActivity extends AppCompatActivity implements
         settingsManager = SettingsManager.getInstance(this);
         timerManager = TimerManager.getInstance(this);
         triggerManager = TriggerManager.getInstance(this);
+        recipeManager = RecipeManager.getInstance(this);
+        recipeExecutionManager = RecipeExecutionManager.getInstance(this);
 
         initViews();
         setupListeners();
@@ -99,7 +125,10 @@ public class MainActivity extends AppCompatActivity implements
         super.onResume();
         timerManager.addListener(this);
         triggerManager.addListener(this);
+        recipeExecutionManager.addListener(this);
         triggerManager.startMonitoring();
+
+        syncRecipeModeUI();
         refreshVerificationUI();
     }
 
@@ -108,18 +137,30 @@ public class MainActivity extends AppCompatActivity implements
         super.onPause();
         timerManager.removeListener(this);
         triggerManager.removeListener(this);
+        recipeExecutionManager.removeListener(this);
     }
 
     private void initViews() {
+        btnOpenRecipes = findViewById(R.id.btnOpenRecipes);
+        btnSettings = findViewById(R.id.btnSettings);
+        cardRecipeBanner = findViewById(R.id.cardRecipeBanner);
+
+        layoutRecipeStatus = findViewById(R.id.layoutRecipeStatus);
+        tvActiveRecipeName = findViewById(R.id.tvActiveRecipeName);
+        tvRecipeStepBadge = findViewById(R.id.tvRecipeStepBadge);
+        tvRecipeNextStep = findViewById(R.id.tvRecipeNextStep);
+        btnExitRecipe = findViewById(R.id.btnExitRecipe);
+        tvTimerLabel = findViewById(R.id.tvTimerLabel);
         tvTimerDisplay = findViewById(R.id.tvTimerDisplay);
         tvSetTime = findViewById(R.id.tvSetTime);
         btnStart = findViewById(R.id.btnStart);
         btnStop = findViewById(R.id.btnStop);
+
         switchVolumeUp = findViewById(R.id.switchVolumeUp);
         switchVolumeDown = findViewById(R.id.switchVolumeDown);
+        cardStandardDuration = findViewById(R.id.cardStandardDuration);
         btnDurationSelector = findViewById(R.id.btnDurationSelector);
         tvDurationSelected = findViewById(R.id.tvDurationSelected);
-        btnSettings = findViewById(R.id.btnSettings);
 
         tvLastEventTitle = findViewById(R.id.tvLastEventTitle);
         tvDetectionCounts = findViewById(R.id.tvDetectionCounts);
@@ -131,14 +172,38 @@ public class MainActivity extends AppCompatActivity implements
         switchVolumeUp.setChecked(settingsManager.isVolumeUpTriggerEnabled());
         switchVolumeDown.setChecked(settingsManager.isVolumeDownTriggerEnabled());
         int currentDuration = settingsManager.getDurationSeconds();
-        tvDurationSelected.setText(getString(R.string.format_set_time, currentDuration).replace("設定時間 : ", ""));
+        tvDurationSelected.setText(currentDuration + "秒");
         tvSetTime.setText(getString(R.string.format_set_time, currentDuration));
     }
 
     private void setupListeners() {
+        // Recipe List Launchers
+        btnOpenRecipes.setOnClickListener(v -> openRecipeListActivity());
+        cardRecipeBanner.setOnClickListener(v -> openRecipeListActivity());
+
+        // Exit Recipe Mode Button
+        btnExitRecipe.setOnClickListener(v -> {
+            recipeExecutionManager.stopRecipe();
+            Toast.makeText(this, "通常タイマーモードに戻りました", Toast.LENGTH_SHORT).show();
+            syncRecipeModeUI();
+        });
+
         // Start / Stop Buttons
-        btnStart.setOnClickListener(v -> timerManager.start());
-        btnStop.setOnClickListener(v -> timerManager.stop());
+        btnStart.setOnClickListener(v -> {
+            if (recipeExecutionManager.isRecipeActive()) {
+                recipeExecutionManager.handleVolumeUpTrigger();
+            } else {
+                timerManager.start();
+            }
+        });
+
+        btnStop.setOnClickListener(v -> {
+            if (recipeExecutionManager.isRecipeActive()) {
+                recipeExecutionManager.handleVolumeDownTrigger();
+            } else {
+                timerManager.stop();
+            }
+        });
 
         // Switch listeners
         switchVolumeUp.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -151,7 +216,7 @@ public class MainActivity extends AppCompatActivity implements
             Toast.makeText(this, "音量DOWNトリガー: " + (isChecked ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
         });
 
-        // Duration Selection Dialog
+        // Duration Selection Dialog (Standard Mode)
         btnDurationSelector.setOnClickListener(v -> showDurationSelectionDialog());
 
         // Clear Log Button
@@ -163,6 +228,61 @@ public class MainActivity extends AppCompatActivity implements
 
         // Settings Button
         btnSettings.setOnClickListener(v -> showSettingsDialog());
+    }
+
+    private void openRecipeListActivity() {
+        Intent intent = new Intent(this, RecipeListActivity.class);
+        startActivity(intent);
+    }
+
+    private void syncRecipeModeUI() {
+        if (recipeExecutionManager.isRecipeActive()) {
+            TrainingRecipe recipe = recipeExecutionManager.getActiveRecipe();
+            TrainingStep current = recipeExecutionManager.getCurrentStep();
+            TrainingStep next = recipeExecutionManager.getNextStep();
+
+            layoutRecipeStatus.setVisibility(View.VISIBLE);
+            cardStandardDuration.setVisibility(View.GONE);
+
+            if (recipe != null) {
+                tvActiveRecipeName.setText("🏋️ " + recipe.getName());
+            }
+
+            if (current != null) {
+                if (current.getType() == StepType.SET) {
+                    tvRecipeStepBadge.setText("SET " + current.getSetNumber() + " / " + (recipe != null ? recipe.getTotalSets() : 1) + " (実行中)");
+                    tvRecipeStepBadge.setBackgroundResource(R.drawable.bg_badge_set);
+                    tvRecipeStepBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_light));
+                    tvTimerLabel.setText("セット " + current.getSetNumber() + " 進行中");
+                    tvSetTime.setText("EarFun音量UPでセット完了 → 休憩へ");
+                    btnStart.setText("セット完了");
+                    btnStart.setEnabled(true);
+                    btnStop.setEnabled(false);
+                } else if (current.getType() == StepType.REST) {
+                    tvRecipeStepBadge.setText("☕ REST (インターバル)");
+                    tvRecipeStepBadge.setBackgroundResource(R.drawable.bg_badge_rest);
+                    tvRecipeStepBadge.setTextColor(ContextCompat.getColor(this, R.color.status_green));
+                    tvTimerLabel.setText("インターバル休憩");
+                    tvSetTime.setText("設定時間 : " + current.getFormattedDuration());
+                    btnStart.setText("スタート");
+                }
+
+                if (next != null) {
+                    tvRecipeNextStep.setText("次: " + next.getTitle());
+                } else {
+                    tvRecipeNextStep.setText("次: メニュー完了");
+                }
+            }
+        } else {
+            // Standard Single Timer Mode
+            layoutRecipeStatus.setVisibility(View.GONE);
+            cardStandardDuration.setVisibility(View.VISIBLE);
+            tvTimerLabel.setText(R.string.label_timer);
+            btnStart.setText(R.string.btn_start);
+
+            int currentDuration = settingsManager.getDurationSeconds();
+            tvSetTime.setText(getString(R.string.format_set_time, currentDuration));
+        }
     }
 
     private void showDurationSelectionDialog() {
@@ -256,9 +376,6 @@ public class MainActivity extends AppCompatActivity implements
         tvTimerDisplay.setText(formatted);
     }
 
-    /**
-     * Intercept physical and Bluetooth volume key events directly when app is active.
-     */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -266,7 +383,7 @@ public class MainActivity extends AppCompatActivity implements
             if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
                 boolean handled = triggerManager.handleKeyEvent(event);
                 if (handled) {
-                    return true; // Prevents default volume overlay
+                    return true;
                 }
             }
         }
@@ -278,8 +395,12 @@ public class MainActivity extends AppCompatActivity implements
     // ==========================================
     @Override
     public void onTimerStarted(int totalSeconds) {
-        btnStart.setEnabled(false);
-        btnStop.setEnabled(true);
+        if (!recipeExecutionManager.isRecipeActive()) {
+            btnStart.setEnabled(false);
+            btnStop.setEnabled(true);
+        } else {
+            btnStop.setEnabled(true);
+        }
         updateTimerDisplay(totalSeconds, totalSeconds);
     }
 
@@ -296,24 +417,56 @@ public class MainActivity extends AppCompatActivity implements
 
     @Override
     public void onTimerFinished() {
-        btnStart.setEnabled(false);
-        btnStop.setEnabled(false);
         updateTimerDisplay(0, timerManager.getTotalSeconds());
-        Toast.makeText(this, "⏰ タイマーが終了しました！", Toast.LENGTH_LONG).show();
+        if (!recipeExecutionManager.isRecipeActive()) {
+            btnStart.setEnabled(false);
+            btnStop.setEnabled(false);
+            Toast.makeText(this, "⏰ タイマーが終了しました！", Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
     public void onTimerStateChanged(TimerManager.TimerState newState) {
-        if (newState == TimerManager.TimerState.IDLE || newState == TimerManager.TimerState.STOPPED) {
-            btnStart.setEnabled(true);
-            btnStop.setEnabled(false);
-        } else if (newState == TimerManager.TimerState.RUNNING) {
-            btnStart.setEnabled(false);
-            btnStop.setEnabled(true);
-        } else if (newState == TimerManager.TimerState.FINISHING) {
-            btnStart.setEnabled(false);
-            btnStop.setEnabled(false);
+        if (!recipeExecutionManager.isRecipeActive()) {
+            if (newState == TimerManager.TimerState.IDLE || newState == TimerManager.TimerState.STOPPED) {
+                btnStart.setEnabled(true);
+                btnStop.setEnabled(false);
+            } else if (newState == TimerManager.TimerState.RUNNING) {
+                btnStart.setEnabled(false);
+                btnStop.setEnabled(true);
+            } else if (newState == TimerManager.TimerState.FINISHING) {
+                btnStart.setEnabled(false);
+                btnStop.setEnabled(false);
+            }
         }
+    }
+
+    // ==========================================
+    // RecipeExecutionManager.RecipeExecutionListener
+    // ==========================================
+    @Override
+    public void onRecipeStarted(TrainingRecipe recipe) {
+        syncRecipeModeUI();
+    }
+
+    @Override
+    public void onRecipeStepChanged(TrainingRecipe recipe, int stepIndex, TrainingStep currentStep, TrainingStep nextStep) {
+        syncRecipeModeUI();
+    }
+
+    @Override
+    public void onRecipeCompleted(TrainingRecipe recipe) {
+        syncRecipeModeUI();
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("🎉 レシピ完了！")
+                .setMessage("「" + recipe.getName() + "」の全セットが完了しました！お疲れ様でした。")
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    @Override
+    public void onRecipeStopped() {
+        syncRecipeModeUI();
     }
 
     // ==========================================
@@ -347,14 +500,13 @@ public class MainActivity extends AppCompatActivity implements
             ));
         }
 
-        // Update Log Console
         List<TriggerEvent> history = triggerManager.getEventHistory();
         StringBuilder sb = new StringBuilder();
         for (TriggerEvent ev : history) {
             sb.append(ev.toString()).append("\n");
         }
         if (history.isEmpty()) {
-            sb.append("[Ready] イヤホンの音量ボタンまたは端末音量キーを押して検知テストを行ってください。\n");
+            sb.append("[Ready] EarFunイヤホンの音量ボタンまたは端末音量キーを押して検知テストを行ってください。\n");
         }
         tvLogConsole.setText(sb.toString());
     }
