@@ -1,0 +1,69 @@
+package com.example.trigger_timer.manager;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+public class SettingsManager {
+    private static final String PREF_NAME = "trigger_timer_prefs";
+    private static final String KEY_DURATION_SECONDS = "duration_seconds";
+    private static final String KEY_VOL_UP_ENABLED = "vol_up_enabled";
+    private static final String KEY_VOL_DOWN_ENABLED = "vol_down_enabled";
+    private static final String KEY_VIBRATION_ENABLED = "vibration_enabled";
+    private static final String KEY_SOUND_ENABLED = "sound_enabled";
+
+    private static final int DEFAULT_DURATION = 30;
+
+    private static SettingsManager instance;
+    private final SharedPreferences preferences;
+
+    private SettingsManager(Context context) {
+        preferences = context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static synchronized SettingsManager getInstance(Context context) {
+        if (instance == null) {
+            instance = new SettingsManager(context);
+        }
+        return instance;
+    }
+
+    public int getDurationSeconds() {
+        return preferences.getInt(KEY_DURATION_SECONDS, DEFAULT_DURATION);
+    }
+
+    public void setDurationSeconds(int seconds) {
+        preferences.edit().putInt(KEY_DURATION_SECONDS, seconds).apply();
+    }
+
+    public boolean isVolumeUpTriggerEnabled() {
+        return preferences.getBoolean(KEY_VOL_UP_ENABLED, true);
+    }
+
+    public void setVolumeUpTriggerEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_VOL_UP_ENABLED, enabled).apply();
+    }
+
+    public boolean isVolumeDownTriggerEnabled() {
+        return preferences.getBoolean(KEY_VOL_DOWN_ENABLED, true);
+    }
+
+    public void setVolumeDownTriggerEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_VOL_DOWN_ENABLED, enabled).apply();
+    }
+
+    public boolean isVibrationEnabled() {
+        return preferences.getBoolean(KEY_VIBRATION_ENABLED, true);
+    }
+
+    public void setVibrationEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_VIBRATION_ENABLED, enabled).apply();
+    }
+
+    public boolean isSoundEnabled() {
+        return preferences.getBoolean(KEY_SOUND_ENABLED, true);
+    }
+
+    public void setSoundEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_SOUND_ENABLED, enabled).apply();
+    }
+}

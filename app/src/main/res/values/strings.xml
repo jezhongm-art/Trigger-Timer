@@ -1,0 +1,36 @@
+<resources>
+    <string name="app_name">EarFun Trigger Timer</string>
+    <string name="app_subtitle">イヤホンの操作でタイマーをコントロール</string>
+    
+    <!-- Timer Section -->
+    <string name="label_timer">タイマー</string>
+    <string name="default_timer_display">00:30</string>
+    <string name="format_set_time">設定時間 : %1$d秒</string>
+    <string name="btn_start">スタート</string>
+    <string name="btn_stop">停止</string>
+    <string name="btn_reset">リセット</string>
+
+    <!-- Trigger Settings Section -->
+    <string name="label_trigger_settings">トリガー設定</string>
+    <string name="desc_trigger_settings">イヤホンの操作で以下のアクションを実行します</string>
+    <string name="trigger_vol_up">音量UP  →  タイマー開始</string>
+    <string name="trigger_vol_down">音量DOWN  →  タイマー停止</string>
+
+    <!-- Timer Duration Section -->
+    <string name="label_timer_duration">タイマー時間</string>
+    <string name="desc_timer_duration">カウントダウン時間を設定します</string>
+    <string name="duration_30s">30秒</string>
+    <string name="duration_60s">60秒</string>
+    <string name="duration_90s">90秒</string>
+    <string name="duration_custom">カスタム...</string>
+
+    <!-- Verification & Log Section -->
+    <string name="label_event_verification">イヤホン / 音量イベント検知ログ</string>
+    <string name="desc_event_verification">EarFun等のイヤホン音量操作の検知状況をリアルタイム表示</string>
+    <string name="last_event_none">待機中 (イヤホンの音量ボタンを押してください)</string>
+    <string name="format_last_event">最後の検知: %1$s (%2$s)</string>
+    <string name="format_detection_count">UP: %1$d回 / DOWN: %2$d回 (合計: %3$d回)</string>
+    <string name="btn_clear_log">ログクリア</string>
+    <string name="service_notification_title">Trigger Timer 動作中</string>
+    <string name="service_notification_desc">イヤホンの音量キーでタイマーを操作できます</string>
+</resources>
