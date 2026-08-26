@@ -101,6 +101,14 @@ public class RecipeManager {
         return null;
     }
 
+    public synchronized void reorderRecipes(List<TrainingRecipe> newOrder) {
+        if (newOrder == null) return;
+        recipes.clear();
+        recipes.addAll(newOrder);
+        persistRecipes();
+        Log.d(TAG, "Reordered " + recipes.size() + " recipes and persisted");
+    }
+
     public synchronized String getSelectedRecipeId() {
         return preferences.getString(KEY_SELECTED_RECIPE_ID, null);
     }

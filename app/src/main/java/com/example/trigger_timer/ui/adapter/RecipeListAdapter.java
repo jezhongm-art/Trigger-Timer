@@ -1,4 +1,4 @@
-package com.example.trigger_timer.ui.adapter;
+kpackage com.example.trigger_timer.ui.adapter;
 
 import android.content.Context;
 import android.view.LayoutInflater;
@@ -39,6 +39,20 @@ public class RecipeListAdapter extends RecyclerView.Adapter<RecipeListAdapter.Re
             recipes.addAll(newRecipes);
         }
         notifyDataSetChanged();
+    }
+
+    public List<TrainingRecipe> getRecipes() {
+        return new ArrayList<>(recipes);
+    }
+
+    public boolean onItemMove(int fromPosition, int toPosition) {
+        if (fromPosition < 0 || fromPosition >= recipes.size() ||
+            toPosition < 0 || toPosition >= recipes.size()) {
+            return false;
+        }
+        java.util.Collections.swap(recipes, fromPosition, toPosition);
+        notifyItemMoved(fromPosition, toPosition);
+        return true;
     }
 
     @NonNull
