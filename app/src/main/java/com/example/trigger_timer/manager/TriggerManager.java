@@ -269,110 +269,27 @@ public class TriggerManager {
     }
 
     /**
-     * Request AudioFocus so Android routes Bluetooth/AVRCP volume and media controls to our MediaSession.
+     * Request AudioFocus is disabled so Trigger Timer won't hijack audio playback control from music apps (Spotify, etc.).
      */
     private void requestAudioFocus() {
-        if (audioManager == null) return;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                android.media.AudioAttributes playbackAttributes = new android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build();
-                android.media.AudioFocusRequest afr = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(playbackAttributes)
-                        .setAcceptsDelayedFocusGain(true)
-                        .setOnAudioFocusChangeListener(focusChange -> Log.d(TAG, "AudioFocus change: " + focusChange))
-                        .build();
-                audioFocusRequest = afr;
-                int res = audioManager.requestAudioFocus(afr);
-                Log.d(TAG, "AudioFocus requested (API 26+), result: " + res);
-            } else {
-                int res = audioManager.requestAudioFocus(
-                        focusChange -> Log.d(TAG, "AudioFocus change: " + focusChange),
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN
-                );
-                Log.d(TAG, "AudioFocus requested (legacy), result: " + res);
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to request AudioFocus", e);
-        }
+        // Deliberately no-op to allow third-party music apps to retain media button handling
     }
 
     private void abandonAudioFocus() {
-        if (audioManager == null) return;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest instanceof android.media.AudioFocusRequest) {
-                audioManager.abandonAudioFocusRequest((android.media.AudioFocusRequest) audioFocusRequest);
-                audioFocusRequest = null;
-            } else {
-                audioManager.abandonAudioFocus(focusChange -> {});
-            }
-            Log.d(TAG, "AudioFocus abandoned");
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to abandon AudioFocus", e);
-        }
+        // No-op
     }
 
     private void startSilentAudioTrack() {
-        try {
-            if (silentAudioTrack == null) {
-                int sampleRate = 44100;
-                int bufferSize = android.media.AudioTrack.getMinBufferSize(
-                        sampleRate,
-                        android.media.AudioFormat.CHANNEL_OUT_MONO,
-                        android.media.AudioFormat.ENCODING_PCM_16BIT
-                );
-                if (bufferSize <= 0) bufferSize = 4096;
-
-                byte[] silentData = new byte[bufferSize];
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    silentAudioTrack = new android.media.AudioTrack.Builder()
-                            .setAudioAttributes(new android.media.AudioAttributes.Builder()
-                                     .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                                    .build())
-                            .setAudioFormat(new android.media.AudioFormat.Builder()
-                                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                                    .setSampleRate(sampleRate)
-                                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                                    .build())
-                            .setBufferSizeInBytes(bufferSize)
-                            .setTransferMode(android.media.AudioTrack.MODE_STATIC)
-                            .build();
-                } else {
-                    silentAudioTrack = new android.media.AudioTrack(
-                            AudioManager.STREAM_MUSIC,
-                            sampleRate,
-                            android.media.AudioFormat.CHANNEL_OUT_MONO,
-                            android.media.AudioFormat.ENCODING_PCM_16BIT,
-                            bufferSize,
-                            android.media.AudioTrack.MODE_STATIC
-                    );
-                }
-
-                silentAudioTrack.write(silentData, 0, silentData.length);
-                silentAudioTrack.setLoopPoints(0, silentData.length / 2, -1);
-                silentAudioTrack.play();
-                Log.d(TAG, "Silent AudioTrack started successfully");
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to start silent AudioTrack", e);
-        }
+        // No-op to avoid capturing audio routing from media player apps
     }
 
     private void stopSilentAudioTrack() {
-        try {
-            if (silentAudioTrack != null) {
+        if (silentAudioTrack != null) {
+            try {
                 silentAudioTrack.stop();
                 silentAudioTrack.release();
-                silentAudioTrack = null;
-                Log.d(TAG, "Silent AudioTrack stopped");
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to stop silent AudioTrack", e);
+            } catch (Exception ignored) {}
+            silentAudioTrack = null;
         }
     }
 
@@ -383,21 +300,11 @@ public class TriggerManager {
             }
 
             mediaSession = new MediaSessionCompat(appContext, MEDIA_SESSION_TAG);
-            mediaSession.setFlags(
-                    MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS |
-                    MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
-            );
+            // Do NOT set FLAG_HANDLES_TRANSPORT_CONTROLS to avoid hijacking Next/Previous/Play/Pause
+            mediaSession.setFlags(MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS);
 
             PlaybackStateCompat state = new PlaybackStateCompat.Builder()
-                    .setActions(
-                            PlaybackStateCompat.ACTION_PLAY |
-                            PlaybackStateCompat.ACTION_PAUSE |
-                            PlaybackStateCompat.ACTION_PLAY_PAUSE |
-                            PlaybackStateCompat.ACTION_STOP |
-                            PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
-                            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
-                    )
-                    .setState(PlaybackStateCompat.STATE_PLAYING, 0, 1.0f)
+                    .setState(PlaybackStateCompat.STATE_NONE, 0, 1.0f)
                     .build();
             mediaSession.setPlaybackState(state);
 
@@ -407,18 +314,22 @@ public class TriggerManager {
                     if (mediaButtonEvent != null) {
                         KeyEvent event = mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
                         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
-                            Log.d(TAG, "Media button event received: " + event.getKeyCode());
-                            return handleKeyEvent(event);
+                            int keyCode = event.getKeyCode();
+                            // ONLY process Volume UP / DOWN; allow all other media buttons (Next, Prev, Play, Pause) to pass through
+                            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                                Log.d(TAG, "Media button volume event captured: " + keyCode);
+                                return handleKeyEvent(event);
+                            }
                         }
                     }
-                    return super.onMediaButtonEvent(mediaButtonEvent);
+                    return false; // Return false so OS routes media controls to active music apps
                 }
             });
 
             // Route audio controls to local STREAM_MUSIC so Android native volume pipeline is completely preserved
             mediaSession.setPlaybackToLocal(AudioManager.STREAM_MUSIC);
             mediaSession.setActive(true);
-            Log.d(TAG, "MediaSessionCompat initialized with local STREAM_MUSIC playback and active");
+            Log.d(TAG, "MediaSessionCompat initialized for volume only (media controls passed to music apps)");
         } catch (Exception e) {
             Log.e(TAG, "Error initializing MediaSessionCompat", e);
         }
