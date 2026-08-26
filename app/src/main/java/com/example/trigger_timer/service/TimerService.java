@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat;
 import com.example.trigger_timer.MainActivity;
 import com.example.trigger_timer.R;
 import com.example.trigger_timer.manager.RecipeExecutionManager;
+import com.example.trigger_timer.manager.SettingsManager;
 import com.example.trigger_timer.manager.TimerManager;
 import com.example.trigger_timer.manager.TriggerManager;
 import com.example.trigger_timer.model.TrainingStep;
@@ -60,7 +61,11 @@ public class TimerService extends Service implements TimerManager.TimerListener 
 
         createNotificationChannel();
         timerManager.addListener(this);
-        triggerManager.startMonitoring();
+        
+        SettingsManager settings = SettingsManager.getInstance(this);
+        if (settings.isTriggerMasterEnabled()) {
+            triggerManager.startMonitoring();
+        }
     }
 
     @Override
@@ -82,7 +87,33 @@ public class TimerService extends Service implements TimerManager.TimerListener 
             startForeground(NOTIFICATION_ID, notification);
         }
 
-        return START_STICKY;
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        Log.i(TAG, "onTaskRemoved: App task removed by user from Recents. Terminating all background processes.");
+
+        try {
+            // 1. Stop all timer and recipe operations
+            if (timerManager != null) {
+                timerManager.removeListener(this);
+                timerManager.stop();
+            }
+            RecipeExecutionManager.getInstance(this).stopRecipe();
+
+            // 2. Stop trigger monitoring and release all audio/media resources
+            if (triggerManager != null) {
+                triggerManager.stopMonitoring();
+            }
+
+            // 3. Remove foreground notification and terminate service
+            stopForeground(true);
+            stopSelf();
+        } catch (Exception e) {
+            Log.e(TAG, "Error in onTaskRemoved", e);
+        }
     }
 
     @Override
@@ -91,10 +122,12 @@ public class TimerService extends Service implements TimerManager.TimerListener 
         Log.d(TAG, "TimerService onDestroy");
         if (timerManager != null) {
             timerManager.removeListener(this);
+            timerManager.stop();
         }
         if (triggerManager != null) {
             triggerManager.stopMonitoring();
         }
+        stopForeground(true);
     }
 
     @Nullable

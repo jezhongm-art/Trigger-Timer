@@ -84,7 +84,7 @@ public class TriggerManager {
     }
 
     /**
-     * Controls whether system volume changes are ignored (e.g. during app's audio ducking/restoring or anchor reset).
+     * Controls whether system volume changes are ignored (e.g. during app's audio ducking/restoring, anchor reset, or volume lock restore).
      */
     public void suppressSystemVolumeChanges(boolean suppress) {
         isSuppressed.set(suppress);
@@ -95,9 +95,82 @@ public class TriggerManager {
     }
 
     /**
+     * Called when the user manually toggles the master trigger switch in UI.
+     * - OFF -> ON: Forcefully reads current STREAM_MUSIC volume from AudioManager, saves it as new fixed baseline, and starts monitoring.
+     * - ON -> OFF: Stops monitoring and releases audio controls without changing volume.
+     */
+    public synchronized void onUserToggleMasterTrigger(boolean isEnabled) {
+        SettingsManager settings = SettingsManager.getInstance(appContext);
+        settings.setTriggerMasterEnabled(isEnabled);
+
+        if (isEnabled) {
+            if (audioManager == null) {
+                audioManager = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (audioManager != null) {
+                int currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int percent = (maxVol > 0) ? Math.round((currentVol * 100f) / maxVol) : 50;
+
+                settings.setFixedVolumeIndex(currentVol);
+                settings.setFixedVolumePercent(percent);
+                previousVolume = currentVol;
+                Log.i(TAG, "User toggled ON. Saved NEW fixed volume baseline: " + currentVol + "/" + maxVol + " (" + percent + "%)");
+            }
+
+            // Suppress briefly during startup to avoid self-trigger loops
+            suppressSystemVolumeChanges(true);
+            startMonitoring();
+            mainHandler.postDelayed(() -> suppressSystemVolumeChanges(false), 200);
+        } else {
+            Log.i(TAG, "User toggled OFF. Stopping monitoring.");
+            stopMonitoring();
+        }
+    }
+
+    /**
+     * Backward-compatible alias for onUserToggleMasterTrigger.
+     */
+    public synchronized void syncMasterTriggerState(boolean isEnabled) {
+        onUserToggleMasterTrigger(isEnabled);
+    }
+
+    /**
+     * Captures current media volume index & percentage and persists it as fixed baseline.
+     */
+    public synchronized void captureAndSaveFixedVolume() {
+        if (audioManager == null) {
+            audioManager = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+        }
+        if (audioManager != null) {
+            int currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            int percent = (maxVol > 0) ? Math.round((currentVol * 100f) / maxVol) : 50;
+
+            SettingsManager settings = SettingsManager.getInstance(appContext);
+            settings.setFixedVolumeIndex(currentVol);
+            settings.setFixedVolumePercent(percent);
+            previousVolume = currentVol;
+            Log.d(TAG, "Captured fixed volume baseline: " + currentVol + "/" + maxVol + " (" + percent + "%)");
+        }
+    }
+
+    /**
      * Start monitoring volume and earphone trigger events.
+     * When starting from app launch/resume, preserves previously saved fixed baseline.
      */
     public synchronized void startMonitoring() {
+        SettingsManager settings = SettingsManager.getInstance(appContext);
+        if (!settings.isTriggerMasterEnabled()) {
+            Log.d(TAG, "Master trigger is OFF. Skipping startMonitoring.");
+            return;
+        }
+
+        // If no baseline was ever saved, initialize once with current volume
+        if (settings.getFixedVolumeIndex() < 0) {
+            captureAndSaveFixedVolume();
+        }
+
         if (isObserving) {
             return;
         }
@@ -110,12 +183,12 @@ public class TriggerManager {
         setupContentObserver();
         setupBroadcastReceiver();
 
-        // Initial volume check and smart anchor setup
+        // Initial volume check and anchor setup
         ensureVolumeAnchor();
     }
 
     /**
-     * Stop monitoring volume events.
+     * Stop monitoring volume events and completely release audio resources.
      */
     public synchronized void stopMonitoring() {
         if (!isObserving) {
@@ -132,11 +205,51 @@ public class TriggerManager {
     }
 
     /**
+     * Restores media volume back to the fixed baseline volume with loop prevention.
+     */
+    public void restoreFixedVolume() {
+        SettingsManager settings = SettingsManager.getInstance(appContext);
+        if (!settings.isTriggerMasterEnabled()) {
+            return;
+        }
+
+        int targetVol = settings.getFixedVolumeIndex();
+        if (targetVol < 0 || audioManager == null) {
+            return;
+        }
+
+        int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        // If fixed volume is at MAX (e.g. 15), anchor to (max - 1) so next UP event can be detected
+        if (targetVol >= max && max > 1) {
+            targetVol = max - 1;
+        } else if (targetVol == 0 && max > 1) {
+            targetVol = 1;
+        }
+
+        final int finalTarget = targetVol;
+        mainHandler.postDelayed(() -> {
+            try {
+                int current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                if (current != finalTarget) {
+                    Log.d(TAG, "Restoring fixed volume from " + current + " to " + finalTarget);
+                    suppressSystemVolumeChanges(true);
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, finalTarget, 0);
+                    previousVolume = finalTarget;
+                    mainHandler.postDelayed(() -> suppressSystemVolumeChanges(false), 250);
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Error restoring fixed volume", e);
+                suppressSystemVolumeChanges(false);
+            }
+        }, 100);
+    }
+
+    /**
      * Smart Volume Anchor:
      * If volume is at absolute max (e.g. 15/15), anchor it slightly down (14/15) so the next
      * EarFun Bluetooth Volume UP action can produce a physical 14->15 volume change event.
      */
-    private void ensureVolumeAnchor() {
+    public synchronized void ensureVolumeAnchor() {
         if (audioManager == null) return;
         try {
             int current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
@@ -218,7 +331,7 @@ public class TriggerManager {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     silentAudioTrack = new android.media.AudioTrack.Builder()
                             .setAudioAttributes(new android.media.AudioAttributes.Builder()
-                                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                     .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                                     .build())
                             .setAudioFormat(new android.media.AudioFormat.Builder()
@@ -251,129 +364,88 @@ public class TriggerManager {
     }
 
     private void stopSilentAudioTrack() {
-        if (silentAudioTrack != null) {
-            try {
+        try {
+            if (silentAudioTrack != null) {
                 silentAudioTrack.stop();
                 silentAudioTrack.release();
-            } catch (Exception e) {
-                Log.e(TAG, "Error stopping silent AudioTrack", e);
+                silentAudioTrack = null;
+                Log.d(TAG, "Silent AudioTrack stopped");
             }
-            silentAudioTrack = null;
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to stop silent AudioTrack", e);
         }
     }
 
     private void setupMediaSession() {
         try {
-            if (mediaSession == null) {
-                mediaSession = new MediaSessionCompat(appContext, MEDIA_SESSION_TAG);
-                mediaSession.setFlags(
-                        MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS |
-                        MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
-                );
-
-                PlaybackStateCompat state = new PlaybackStateCompat.Builder()
-                        .setActions(PlaybackStateCompat.ACTION_PLAY |
-                                    PlaybackStateCompat.ACTION_PAUSE |
-                                    PlaybackStateCompat.ACTION_PLAY_PAUSE |
-                                    PlaybackStateCompat.ACTION_STOP |
-                                    PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
-                                    PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS)
-                        .setState(PlaybackStateCompat.STATE_PLAYING, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
-                        .build();
-                mediaSession.setPlaybackState(state);
-
-                VolumeProviderCompat volumeProvider = new VolumeProviderCompat(
-                        VolumeProviderCompat.VOLUME_CONTROL_RELATIVE,
-                        100,
-                        50
-                ) {
-                    @Override
-                    public void onAdjustVolume(int direction) {
-                        Log.d(TAG, "MediaSession onAdjustVolume received: direction=" + direction);
-                        if (direction > 0) {
-                            dispatchEvent(new TriggerEvent(
-                                    TriggerEvent.EventType.VOLUME_UP,
-                                    TriggerEvent.SourceType.MEDIA_SESSION_VOLUME_PROVIDER,
-                                    "direction=" + direction + " (VolumeProvider)"
-                            ));
-                        } else if (direction < 0) {
-                            dispatchEvent(new TriggerEvent(
-                                    TriggerEvent.EventType.VOLUME_DOWN,
-                                    TriggerEvent.SourceType.MEDIA_SESSION_VOLUME_PROVIDER,
-                                    "direction=" + direction + " (VolumeProvider)"
-                            ));
-                        }
-                        setCurrentVolume(50);
-                    }
-                };
-
-                mediaSession.setPlaybackToRemote(volumeProvider);
-
-                mediaSession.setCallback(new MediaSessionCompat.Callback() {
-                    @Override
-                    public boolean onMediaButtonEvent(Intent mediaButtonIntent) {
-                        if (mediaButtonIntent != null && Intent.ACTION_MEDIA_BUTTON.equals(mediaButtonIntent.getAction())) {
-                            KeyEvent keyEvent = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-                            if (keyEvent != null && keyEvent.getAction() == KeyEvent.ACTION_DOWN) {
-                                int keyCode = keyEvent.getKeyCode();
-                                Log.d(TAG, "MediaSession onMediaButtonEvent: keyCode=" + keyCode);
-                                if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-                                    dispatchEvent(new TriggerEvent(
-                                            TriggerEvent.EventType.VOLUME_UP,
-                                            TriggerEvent.SourceType.KEY_EVENT,
-                                            "MediaButton VOLUME_UP"
-                                    ));
-                                    return true;
-                                } else if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                                    dispatchEvent(new TriggerEvent(
-                                            TriggerEvent.EventType.VOLUME_DOWN,
-                                            TriggerEvent.SourceType.KEY_EVENT,
-                                            "MediaButton VOLUME_DOWN"
-                                    ));
-                                    return true;
-                                }
-                            }
-                        }
-                        return super.onMediaButtonEvent(mediaButtonIntent);
-                    }
-                });
-
-                mediaSession.setActive(true);
-                Log.d(TAG, "MediaSession initialized and active");
+            if (mediaSession != null) {
+                return;
             }
+
+            mediaSession = new MediaSessionCompat(appContext, MEDIA_SESSION_TAG);
+            mediaSession.setFlags(
+                    MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS |
+                    MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+            );
+
+            PlaybackStateCompat state = new PlaybackStateCompat.Builder()
+                    .setActions(
+                            PlaybackStateCompat.ACTION_PLAY |
+                            PlaybackStateCompat.ACTION_PAUSE |
+                            PlaybackStateCompat.ACTION_PLAY_PAUSE |
+                            PlaybackStateCompat.ACTION_STOP |
+                            PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
+                            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+                    )
+                    .setState(PlaybackStateCompat.STATE_PLAYING, 0, 1.0f)
+                    .build();
+            mediaSession.setPlaybackState(state);
+
+            mediaSession.setCallback(new MediaSessionCompat.Callback() {
+                @Override
+                public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
+                    if (mediaButtonEvent != null) {
+                        KeyEvent event = mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                            Log.d(TAG, "Media button event received: " + event.getKeyCode());
+                            return handleKeyEvent(event);
+                        }
+                    }
+                    return super.onMediaButtonEvent(mediaButtonEvent);
+                }
+            });
+
+            // Route audio controls to local STREAM_MUSIC so Android native volume pipeline is completely preserved
+            mediaSession.setPlaybackToLocal(AudioManager.STREAM_MUSIC);
+            mediaSession.setActive(true);
+            Log.d(TAG, "MediaSessionCompat initialized with local STREAM_MUSIC playback and active");
         } catch (Exception e) {
-            Log.e(TAG, "Failed to setup MediaSession", e);
+            Log.e(TAG, "Error initializing MediaSessionCompat", e);
         }
     }
 
     private void releaseMediaSession() {
-        if (mediaSession != null) {
-            try {
+        try {
+            if (mediaSession != null) {
                 mediaSession.setActive(false);
                 mediaSession.release();
-            } catch (Exception e) {
-                Log.e(TAG, "Error releasing MediaSession", e);
+                mediaSession = null;
+                Log.d(TAG, "MediaSessionCompat released");
             }
-            mediaSession = null;
+        } catch (Exception e) {
+            Log.e(TAG, "Error releasing MediaSessionCompat", e);
         }
     }
 
     private void setupContentObserver() {
-        try {
-            if (volumeObserver == null) {
-                volumeObserver = new VolumeObserver(mainHandler);
-                appContext.getContentResolver().registerContentObserver(
-                        Settings.System.CONTENT_URI,
-                        true,
-                        volumeObserver
-                );
-                if (audioManager != null) {
-                    previousVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-                }
-                Log.d(TAG, "ContentObserver registered (initial volume: " + previousVolume + ")");
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to register ContentObserver", e);
+        if (volumeObserver == null) {
+            volumeObserver = new VolumeObserver(mainHandler);
+            appContext.getContentResolver().registerContentObserver(
+                    Settings.System.CONTENT_URI,
+                    true,
+                    volumeObserver
+            );
+            Log.d(TAG, "Volume ContentObserver registered");
         }
     }
 
@@ -381,23 +453,20 @@ public class TriggerManager {
         if (volumeObserver != null) {
             try {
                 appContext.getContentResolver().unregisterContentObserver(volumeObserver);
+                volumeObserver = null;
+                Log.d(TAG, "Volume ContentObserver unregistered");
             } catch (Exception e) {
                 Log.e(TAG, "Error unregistering ContentObserver", e);
             }
-            volumeObserver = null;
         }
     }
 
     private void setupBroadcastReceiver() {
-        try {
-            if (volumeReceiver == null) {
-                volumeReceiver = new VolumeChangeReceiver();
-                IntentFilter filter = new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
-                appContext.registerReceiver(volumeReceiver, filter);
-                Log.d(TAG, "VolumeChangeReceiver registered");
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to register VolumeChangeReceiver", e);
+        if (volumeReceiver == null) {
+            volumeReceiver = new VolumeChangeReceiver();
+            IntentFilter filter = new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
+            appContext.registerReceiver(volumeReceiver, filter);
+            Log.d(TAG, "VolumeChangeReceiver registered");
         }
     }
 
@@ -405,19 +474,25 @@ public class TriggerManager {
         if (volumeReceiver != null) {
             try {
                 appContext.unregisterReceiver(volumeReceiver);
+                volumeReceiver = null;
+                Log.d(TAG, "VolumeChangeReceiver unregistered");
             } catch (Exception e) {
-                Log.e(TAG, "Error unregistering VolumeChangeReceiver", e);
+                Log.e(TAG, "Error unregistering BroadcastReceiver", e);
             }
-            volumeReceiver = null;
         }
     }
 
     /**
-     * Direct KeyEvent handler called from Activity dispatchKeyEvent / onKeyDown.
+     * Handles direct KeyEvent when Activity is active.
      */
     public boolean handleKeyEvent(KeyEvent event) {
         if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) {
             return false;
+        }
+
+        SettingsManager settings = SettingsManager.getInstance(appContext);
+        if (!settings.isTriggerMasterEnabled()) {
+            return false; // Allow system to handle volume freely
         }
 
         int keyCode = event.getKeyCode();
@@ -451,6 +526,12 @@ public class TriggerManager {
             return;
         }
 
+        SettingsManager settings = SettingsManager.getInstance(appContext);
+        if (!settings.isTriggerMasterEnabled()) {
+            previousVolume = currentVolume;
+            return;
+        }
+
         if (previousVolume < 0) {
             previousVolume = currentVolume;
             return;
@@ -466,46 +547,27 @@ public class TriggerManager {
                     sourceType,
                     "vol=" + currentVolume + " (+" + delta + ")"
             ));
-
-            // If volume reached MAX, anchor it down to (max - 1) so next UP can be detected again
-            if (currentVolume >= max && max > 1) {
-                Log.d(TAG, "Volume reached MAX. Anchoring down to " + (max - 1) + " for next UP detection.");
-                suppressSystemVolumeChanges(true);
-                if (audioManager != null) {
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, max - 1, 0);
-                }
-                previousVolume = max - 1;
-                mainHandler.postDelayed(() -> suppressSystemVolumeChanges(false), 300);
-                return;
-            }
         } else if (delta < 0) {
             dispatchEvent(new TriggerEvent(
                     TriggerEvent.EventType.VOLUME_DOWN,
                     sourceType,
                     "vol=" + currentVolume + " (" + delta + ")"
             ));
-
-            // If volume reached MIN (0), anchor it up to 1 so next DOWN can be detected again
-            if (currentVolume == 0) {
-                Log.d(TAG, "Volume reached MIN. Anchoring up to 1 for next DOWN detection.");
-                suppressSystemVolumeChanges(true);
-                if (audioManager != null) {
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0);
-                }
-                previousVolume = 1;
-                mainHandler.postDelayed(() -> suppressSystemVolumeChanges(false), 300);
-                return;
-            }
         }
 
         previousVolume = currentVolume;
     }
 
     /**
-     * Centralized event dispatcher with debouncing and history management.
+     * Centralized event dispatcher with debouncing, timer/recipe actions and automatic volume lock restoration.
      */
     public void dispatchEvent(TriggerEvent event) {
         if (event == null) return;
+
+        SettingsManager settings = SettingsManager.getInstance(appContext);
+        if (!settings.isTriggerMasterEnabled()) {
+            return;
+        }
 
         long now = System.currentTimeMillis();
         if (lastEvent != null &&
@@ -534,7 +596,6 @@ public class TriggerManager {
         Log.i(TAG, "Trigger event processed: " + event);
 
         // Execute Timer actions if enabled in settings
-        SettingsManager settings = SettingsManager.getInstance(appContext);
         RecipeExecutionManager recipeExecutionManager = RecipeExecutionManager.getInstance(appContext);
         TimerManager timerManager = TimerManager.getInstance(appContext);
 
@@ -551,6 +612,9 @@ public class TriggerManager {
                 timerManager.stop();
             }
         }
+
+        // Restore media volume back to the fixed baseline
+        restoreFixedVolume();
 
         mainHandler.post(() -> {
             for (TriggerListener l : listeners) {

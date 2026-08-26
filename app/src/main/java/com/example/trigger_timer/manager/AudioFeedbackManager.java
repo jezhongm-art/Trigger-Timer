@@ -101,6 +101,7 @@ public class AudioFeedbackManager {
         }
 
         TriggerManager triggerManager = TriggerManager.getInstance(appContext);
+        SettingsManager settings = SettingsManager.getInstance(appContext);
 
         try {
             boolean hasMusicVolume = false;
@@ -125,7 +126,19 @@ public class AudioFeedbackManager {
 
             // Schedule restoration of media volume after completion sound finishes (~1.0s)
             final boolean shouldRestoreVolume = hasMusicVolume;
-            final int volumeToRestore = savedOriginalVolume;
+            int targetRestore = savedOriginalVolume;
+            if (settings.isTriggerMasterEnabled() && settings.getFixedVolumeIndex() >= 0) {
+                targetRestore = settings.getFixedVolumeIndex();
+            }
+
+            // Apply Smart Volume Anchor on restoration if target is MAX (e.g. 15/15 -> anchor to 14)
+            int maxVol = audioManager != null ? audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 15;
+            if (targetRestore >= maxVol && maxVol > 1) {
+                targetRestore = maxVol - 1;
+            } else if (targetRestore == 0 && maxVol > 1) {
+                targetRestore = 1;
+            }
+            final int volumeToRestore = targetRestore;
 
             if (volumeRestoreRunnable != null) {
                 mainHandler.removeCallbacks(volumeRestoreRunnable);
@@ -134,7 +147,7 @@ public class AudioFeedbackManager {
             volumeRestoreRunnable = () -> {
                 try {
                     if (shouldRestoreVolume && audioManager != null) {
-                        Log.d(TAG, "Restoring media volume back to: " + volumeToRestore);
+                        Log.d(TAG, "Restoring media volume back to anchor: " + volumeToRestore);
                         // Ensure volume events are suppressed while restoring so it won't trigger false Volume UP
                         triggerManager.suppressSystemVolumeChanges(true);
                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volumeToRestore, 0);
@@ -146,8 +159,9 @@ public class AudioFeedbackManager {
                     isPlayingFeedback.set(false);
                     volumeRestoreRunnable = null;
 
-                    // Un-suppress trigger detection after a small safety margin
+                    // Ensure volume anchor is intact and un-suppress trigger detection after safety margin
                     mainHandler.postDelayed(() -> {
+                        triggerManager.ensureVolumeAnchor();
                         triggerManager.suppressSystemVolumeChanges(false);
                         if (onComplete != null) {
                             onComplete.run();

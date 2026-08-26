@@ -374,40 +374,54 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
+                        android:layout_marginBottom="10dp"
                         android:text="イヤホントリガー設定"
                         android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
-                    <!-- Volume UP Row -->
+                    <!-- 1. Master Trigger Switch Row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="8dp">
+                        android:paddingTop="2dp"
+                        android:paddingBottom="6dp">
 
                         <ImageView
-                            android:layout_width="20dp"
-                            android:layout_height="20dp"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
                             android:layout_marginEnd="10dp"
-                            android:contentDescription="Volume Up"
-                            android:src="@drawable/ic_volume_up"
-                            app:tint="@color/text_secondary" />
+                            android:contentDescription="Master Trigger"
+                            android:src="@drawable/ic_earbuds"
+                            app:tint="@color/accent_light" />
 
-                        <TextView
-                            android:id="@+id/tvTriggerVolUpLabel"
+                        <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="@string/trigger_vol_up"
-                            android:textColor="@color/text_primary"
-                            android:textSize="14sp" />
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="トリガー機能"
+                                android:textColor="@color/text_primary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="1dp"
+                                android:text="イヤホン操作によるタイマー制御"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
 
                         <com.google.android.material.materialswitch.MaterialSwitch
-                            android:id="@+id/switchVolumeUp"
+                            android:id="@+id/switchMasterTrigger"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:checked="true"
@@ -415,45 +429,130 @@
                             app:trackTint="@color/accent_primary" />
                     </LinearLayout>
 
-                    <!-- Divider -->
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:background="@color/card_stroke" />
-
-                    <!-- Volume DOWN Row -->
+                    <!-- Fixed Volume Status Display Banner -->
                     <LinearLayout
+                        android:id="@+id/layoutFixedVolumeBanner"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:layout_marginBottom="8dp"
+                        android:background="@drawable/bg_card_inner"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
-                        android:paddingTop="8dp"
-                        android:paddingBottom="4dp">
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
 
                         <ImageView
-                            android:layout_width="20dp"
-                            android:layout_height="20dp"
-                            android:layout_marginEnd="10dp"
-                            android:contentDescription="Volume Down"
-                            android:src="@drawable/ic_volume_down"
-                            app:tint="@color/text_secondary" />
+                            android:id="@+id/ivFixedVolumeIcon"
+                            android:layout_width="16dp"
+                            android:layout_height="16dp"
+                            android:layout_marginEnd="6dp"
+                            android:src="@drawable/ic_volume_up"
+                            app:tint="@color/accent_cyan" />
 
                         <TextView
-                            android:id="@+id/tvTriggerVolDownLabel"
+                            android:id="@+id/tvFixedVolumeStatus"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="@string/trigger_vol_down"
-                            android:textColor="@color/text_primary"
-                            android:textSize="14sp" />
+                            android:text="固定音量: 60% (現在値で固定中)"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
-                        <com.google.android.material.materialswitch.MaterialSwitch
-                            android:id="@+id/switchVolumeDown"
-                            android:layout_width="wrap_content"
+                    <!-- Sub-Triggers Container (Dimmed/disabled when Master Switch is OFF) -->
+                    <LinearLayout
+                        android:id="@+id/layoutSubTriggers"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical">
+
+                        <!-- Divider -->
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_marginBottom="4dp"
+                            android:background="@color/card_stroke" />
+
+                        <!-- Volume UP Row -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:checked="true"
-                            app:thumbTint="@color/white"
-                            app:trackTint="@color/accent_primary" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="6dp">
+
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:layout_marginEnd="10dp"
+                                android:contentDescription="Volume Up"
+                                android:src="@drawable/ic_volume_up"
+                                app:tint="@color/text_secondary" />
+
+                            <TextView
+                                android:id="@+id/tvTriggerVolUpLabel"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/trigger_vol_up"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp" />
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/switchVolumeUp"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="true"
+                                app:thumbTint="@color/white"
+                                app:trackTint="@color/accent_primary" />
+                        </LinearLayout>
+
+                        <!-- Divider -->
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/card_stroke" />
+
+                        <!-- Volume DOWN Row -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingTop="6dp"
+                            android:paddingBottom="2dp">
+
+                            <ImageView
+                                android:layout_width="18dp"
+                                android:layout_height="18dp"
+                                android:layout_marginEnd="10dp"
+                                android:contentDescription="Volume Down"
+                                android:src="@drawable/ic_volume_down"
+                                app:tint="@color/text_secondary" />
+
+                            <TextView
+                                android:id="@+id/tvTriggerVolDownLabel"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/trigger_vol_down"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp" />
+
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/switchVolumeDown"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="true"
+                                app:thumbTint="@color/white"
+                                app:trackTint="@color/accent_primary" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
             </androidx.cardview.widget.CardView>

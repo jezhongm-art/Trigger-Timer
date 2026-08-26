@@ -69,6 +69,9 @@ public class MainActivity extends AppCompatActivity implements
     private MaterialButton btnStop;
 
     // UI Elements - Settings Cards
+    private MaterialSwitch switchMasterTrigger;
+    private TextView tvFixedVolumeStatus;
+    private LinearLayout layoutSubTriggers;
     private MaterialSwitch switchVolumeUp;
     private MaterialSwitch switchVolumeDown;
     private CardView cardStandardDuration;
@@ -125,10 +128,17 @@ public class MainActivity extends AppCompatActivity implements
         timerManager.addListener(this);
         triggerManager.addListener(this);
         recipeExecutionManager.addListener(this);
-        triggerManager.startMonitoring();
+
+        // Synchronize Master Trigger monitoring state based on saved preferences
+        if (settingsManager.isTriggerMasterEnabled()) {
+            triggerManager.startMonitoring();
+        } else {
+            triggerManager.stopMonitoring();
+        }
 
         // Single Source of Truth: Always synchronize UI based on current actual state
         syncTimerAndRecipeUI();
+        updateMasterTriggerUI(settingsManager.isTriggerMasterEnabled());
         refreshVerificationUI();
     }
 
@@ -156,6 +166,9 @@ public class MainActivity extends AppCompatActivity implements
         btnStart = findViewById(R.id.btnStart);
         btnStop = findViewById(R.id.btnStop);
 
+        switchMasterTrigger = findViewById(R.id.switchMasterTrigger);
+        tvFixedVolumeStatus = findViewById(R.id.tvFixedVolumeStatus);
+        layoutSubTriggers = findViewById(R.id.layoutSubTriggers);
         switchVolumeUp = findViewById(R.id.switchVolumeUp);
         switchVolumeDown = findViewById(R.id.switchVolumeDown);
         cardStandardDuration = findViewById(R.id.cardStandardDuration);
@@ -169,11 +182,13 @@ public class MainActivity extends AppCompatActivity implements
         btnClearLog = findViewById(R.id.btnClearLog);
 
         // Load Settings into UI
+        switchMasterTrigger.setChecked(settingsManager.isTriggerMasterEnabled());
         switchVolumeUp.setChecked(settingsManager.isVolumeUpTriggerEnabled());
         switchVolumeDown.setChecked(settingsManager.isVolumeDownTriggerEnabled());
         int currentDuration = settingsManager.getDurationSeconds();
         tvDurationSelected.setText(currentDuration + "秒");
         tvSetTime.setText(getString(R.string.format_set_time, currentDuration));
+        updateMasterTriggerUI(settingsManager.isTriggerMasterEnabled());
     }
 
     private void setupListeners() {
@@ -202,6 +217,18 @@ public class MainActivity extends AppCompatActivity implements
             }
         });
 
+        // Master Trigger Toggle Switch (User Manual Toggle)
+        switchMasterTrigger.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            triggerManager.onUserToggleMasterTrigger(isChecked);
+            updateMasterTriggerUI(isChecked);
+            if (isChecked) {
+                int percent = settingsManager.getFixedVolumePercent();
+                Toast.makeText(this, "トリガー機能: ON (固定音量: " + (percent >= 0 ? percent + "%" : "現在値") + ")", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "トリガー機能: OFF (自由に音量調整可能)", Toast.LENGTH_SHORT).show();
+            }
+        });
+
         switchVolumeUp.setOnCheckedChangeListener((buttonView, isChecked) -> {
             settingsManager.setVolumeUpTriggerEnabled(isChecked);
             Toast.makeText(this, "音量UPトリガー: " + (isChecked ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
@@ -221,6 +248,27 @@ public class MainActivity extends AppCompatActivity implements
         });
 
         btnSettings.setOnClickListener(v -> showSettingsDialog());
+    }
+
+    private void updateMasterTriggerUI(boolean isEnabled) {
+        if (isEnabled) {
+            int percent = settingsManager.getFixedVolumePercent();
+            if (percent < 0) {
+                triggerManager.captureAndSaveFixedVolume();
+                percent = settingsManager.getFixedVolumePercent();
+            }
+            tvFixedVolumeStatus.setText("固定音量: " + (percent >= 0 ? percent + "%" : "現在値") + " (現在値で固定中)");
+            tvFixedVolumeStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan));
+            layoutSubTriggers.setAlpha(1.0f);
+            switchVolumeUp.setEnabled(true);
+            switchVolumeDown.setEnabled(true);
+        } else {
+            tvFixedVolumeStatus.setText("固定音量: OFF (自由に音量調整可能)");
+            tvFixedVolumeStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+            layoutSubTriggers.setAlpha(0.4f);
+            switchVolumeUp.setEnabled(false);
+            switchVolumeDown.setEnabled(false);
+        }
     }
 
     private void openRecipeListActivity() {
