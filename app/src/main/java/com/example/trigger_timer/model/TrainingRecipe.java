@@ -10,9 +10,9 @@ import java.util.UUID;
 
 public class TrainingRecipe {
     private String id;
-    private String name;
-    private String description;
-    private List<TrainingStep> steps;
+    private String name;                // e.g. "上半身トレーニング"
+    private String description;         // e.g. "広背筋・腕を中心に実施"
+    private List<Exercise> exercises;   // List of exercises in this routine
     private long createdAt;
     private long updatedAt;
 
@@ -20,7 +20,7 @@ public class TrainingRecipe {
         this.id = UUID.randomUUID().toString();
         this.name = "";
         this.description = "";
-        this.steps = new ArrayList<>();
+        this.exercises = new ArrayList<>();
         this.createdAt = System.currentTimeMillis();
         this.updatedAt = System.currentTimeMillis();
     }
@@ -29,7 +29,7 @@ public class TrainingRecipe {
         this.id = UUID.randomUUID().toString();
         this.name = name;
         this.description = description;
-        this.steps = new ArrayList<>();
+        this.exercises = new ArrayList<>();
         this.createdAt = System.currentTimeMillis();
         this.updatedAt = System.currentTimeMillis();
     }
@@ -58,12 +58,12 @@ public class TrainingRecipe {
         this.description = description;
     }
 
-    public List<TrainingStep> getSteps() {
-        return steps;
+    public List<Exercise> getExercises() {
+        return exercises;
     }
 
-    public void setSteps(List<TrainingStep> steps) {
-        this.steps = steps;
+    public void setExercises(List<Exercise> exercises) {
+        this.exercises = exercises;
     }
 
     public long getCreatedAt() {
@@ -82,11 +82,15 @@ public class TrainingRecipe {
         this.updatedAt = updatedAt;
     }
 
+    public int getTotalExercises() {
+        return exercises != null ? exercises.size() : 0;
+    }
+
     public int getTotalSets() {
         int count = 0;
-        for (TrainingStep s : steps) {
-            if (s.getType() == StepType.SET) {
-                count++;
+        if (exercises != null) {
+            for (Exercise ex : exercises) {
+                count += ex.getSetCount();
             }
         }
         return count;
@@ -94,22 +98,76 @@ public class TrainingRecipe {
 
     public int getTotalRestSeconds() {
         int total = 0;
-        for (TrainingStep s : steps) {
-            if (s.getType() == StepType.REST) {
-                total += s.getDurationSeconds();
+        if (exercises != null) {
+            for (Exercise ex : exercises) {
+                if (ex.getSets() != null) {
+                    for (ExerciseSetConfig sc : ex.getSets()) {
+                        total += sc.getIntervalAfterSeconds();
+                    }
+                }
             }
         }
         return total;
     }
 
     public String getSummaryText() {
+        int exCount = getTotalExercises();
         int sets = getTotalSets();
         int totalRestSec = getTotalRestSeconds();
         int m = totalRestSec / 60;
         int s = totalRestSec % 60;
         String restStr = (m > 0 ? m + "分" : "") + (s > 0 ? s + "秒" : "");
         if (restStr.isEmpty()) restStr = "0秒";
-        return sets + "セット / 休憩合計 " + restStr;
+        return exCount + "種目 / " + sets + "セット (休憩合計 " + restStr + ")";
+    }
+
+    /**
+     * Generates a flat list of sequential execution steps for the timer engine.
+     */
+    public List<TrainingStep> generateExecutionSteps() {
+        List<TrainingStep> steps = new ArrayList<>();
+        if (exercises == null) return steps;
+
+        for (int exIdx = 0; exIdx < exercises.size(); exIdx++) {
+            Exercise ex = exercises.get(exIdx);
+            int totalSets = ex.getSetCount();
+
+            for (int setNum = 1; setNum <= totalSets; setNum++) {
+                // 1. Training Set Step
+                TrainingStep setStep = new TrainingStep(
+                        ex.getId(),
+                        ex.getName(),
+                        setNum,
+                        totalSets,
+                        StepType.SET,
+                        0,
+                        ex.getName() + " - セット " + setNum
+                );
+                steps.add(setStep);
+
+                // 2. Interval / Rest Step based on this specific set's intervalAfterSeconds
+                int intervalSec = ex.getIntervalForSet(setNum - 1);
+                int m = intervalSec / 60;
+                int s = intervalSec % 60;
+                String timeFormatted = String.format(java.util.Locale.getDefault(), "%02d:%02d", m, s);
+
+                String restTitle = (setNum == totalSets && exIdx < exercises.size() - 1)
+                        ? "種目間休憩 " + timeFormatted
+                        : "インターバル " + timeFormatted;
+
+                TrainingStep restStep = new TrainingStep(
+                        ex.getId(),
+                        ex.getName(),
+                        setNum,
+                        totalSets,
+                        StepType.REST,
+                        intervalSec,
+                        restTitle
+                );
+                steps.add(restStep);
+            }
+        }
+        return steps;
     }
 
     public JSONObject toJsonObject() throws JSONException {
@@ -121,10 +179,12 @@ public class TrainingRecipe {
         obj.put("updatedAt", updatedAt);
 
         JSONArray arr = new JSONArray();
-        for (TrainingStep step : steps) {
-            arr.put(step.toJsonObject());
+        if (exercises != null) {
+            for (Exercise ex : exercises) {
+                arr.put(ex.toJsonObject());
+            }
         }
-        obj.put("steps", arr);
+        obj.put("exercises", arr);
         return obj;
     }
 
@@ -136,31 +196,45 @@ public class TrainingRecipe {
         if (obj.has("createdAt")) recipe.setCreatedAt(obj.getLong("createdAt"));
         if (obj.has("updatedAt")) recipe.setUpdatedAt(obj.getLong("updatedAt"));
 
-        List<TrainingStep> stepList = new ArrayList<>();
-        if (obj.has("steps")) {
-            JSONArray arr = obj.getJSONArray("steps");
+        List<Exercise> exList = new ArrayList<>();
+        if (obj.has("exercises")) {
+            JSONArray arr = obj.getJSONArray("exercises");
             for (int i = 0; i < arr.length(); i++) {
-                stepList.add(TrainingStep.fromJsonObject(arr.getJSONObject(i)));
+                exList.add(Exercise.fromJsonObject(arr.getJSONObject(i)));
+            }
+        } else if (obj.has("steps")) {
+            // Backward compatibility migration from old flat step model
+            JSONArray stepsArr = obj.getJSONArray("steps");
+            int totalSets = 0;
+            int commonInterval = 120;
+            for (int i = 0; i < stepsArr.length(); i++) {
+                JSONObject s = stepsArr.getJSONObject(i);
+                if ("SET".equals(s.optString("type"))) {
+                    totalSets++;
+                } else if ("REST".equals(s.optString("type"))) {
+                    commonInterval = s.optInt("durationSeconds", 120);
+                }
+            }
+            if (totalSets > 0) {
+                Exercise legacyEx = new Exercise(recipe.getName(), totalSets, commonInterval);
+                exList.add(legacyEx);
             }
         }
-        recipe.setSteps(stepList);
+        recipe.setExercises(exList);
         return recipe;
     }
 
-    /**
-     * Creates a deep copy of this recipe with a new ID and updated title.
-     */
     public TrainingRecipe createDuplicate() {
         TrainingRecipe copy = new TrainingRecipe();
         copy.setName(this.name + " (コピー)");
         copy.setDescription(this.description);
-        List<TrainingStep> copiedSteps = new ArrayList<>();
-        for (TrainingStep step : this.steps) {
-            TrainingStep newStep = new TrainingStep(step.getType(), step.getSetNumber(), step.getDurationSeconds(), step.getTitle());
-            newStep.setNote(step.getNote());
-            copiedSteps.add(newStep);
+        List<Exercise> copiedExercises = new ArrayList<>();
+        if (this.exercises != null) {
+            for (Exercise ex : this.exercises) {
+                copiedExercises.add(ex.createCopy());
+            }
         }
-        copy.setSteps(copiedSteps);
+        copy.setExercises(copiedExercises);
         return copy;
     }
 }

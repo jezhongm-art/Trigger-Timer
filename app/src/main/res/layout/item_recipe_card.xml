@@ -3,9 +3,9 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="14dp"
+    android:layout_marginBottom="12dp"
     app:cardBackgroundColor="@color/bg_card"
-    app:cardCornerRadius="18dp"
+    app:cardCornerRadius="16dp"
     app:cardElevation="0dp"
     app:cardPreventCornerOverlap="false"
     app:strokeColor="@color/card_stroke"
@@ -15,7 +15,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:padding="16dp">
 
         <!-- Top row: Recipe Title & Action Menu -->
         <RelativeLayout
@@ -29,9 +29,9 @@
                 android:layout_alignParentStart="true"
                 android:layout_centerVertical="true"
                 android:layout_toStartOf="@+id/btnMenu"
-                android:text="懸垂 (チンニング)"
+                android:text="上半身トレーニング"
                 android:textColor="@color/text_primary"
-                android:textSize="18sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <ImageView
@@ -51,16 +51,16 @@
             android:id="@+id/tvRecipeDesc"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="広背筋と腕の自重トレーニング"
+            android:layout_marginTop="2dp"
+            android:text="広背筋・腕を中心に実施"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
         <!-- Summary & Stats Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -69,30 +69,30 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="3セット / 休憩合計 4分30秒"
+                android:text="5種目 / 14セット (休憩合計 18分30秒)"
                 android:textColor="@color/accent_cyan"
-                android:textSize="13sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <!-- Start Button -->
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnStartRecipe"
                 android:layout_width="wrap_content"
-                android:layout_height="42dp"
+                android:layout_height="40dp"
                 android:background="@drawable/btn_start_bg"
                 android:letterSpacing="0.02"
-                android:paddingStart="16dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
                 android:text="開始"
                 android:textAllCaps="false"
                 android:textColor="@color/white"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:textStyle="bold"
                 app:backgroundTint="@null"
                 app:icon="@drawable/ic_play"
                 app:iconGravity="textStart"
                 app:iconPadding="4dp"
-                app:iconSize="16dp"
+                app:iconSize="14dp"
                 app:iconTint="@color/white" />
         </LinearLayout>
     </LinearLayout>

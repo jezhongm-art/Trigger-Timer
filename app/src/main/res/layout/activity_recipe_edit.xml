@@ -19,13 +19,13 @@
             android:paddingStart="20dp"
             android:paddingTop="16dp"
             android:paddingEnd="20dp"
-            android:paddingBottom="40dp">
+            android:paddingBottom="48dp">
 
             <!-- Top Header Bar -->
             <RelativeLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="20dp">
+                android:layout_marginBottom="16dp">
 
                 <ImageView
                     android:id="@+id/btnBackEdit"
@@ -43,7 +43,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_centerInParent="true"
-                    android:text="レシピの作成"
+                    android:text="レシピの編集"
                     android:textColor="@color/text_primary"
                     android:textSize="18sp"
                     android:textStyle="bold" />
@@ -56,8 +56,8 @@
                     android:layout_centerVertical="true"
                     android:background="@drawable/btn_start_bg"
                     android:minWidth="0dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
                     android:text="保存"
                     android:textColor="@color/white"
                     android:textSize="13sp"
@@ -69,9 +69,9 @@
             <androidx.cardview.widget.CardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="20dp"
+                android:layout_marginBottom="16dp"
                 app:cardBackgroundColor="@color/bg_card"
-                app:cardCornerRadius="20dp"
+                app:cardCornerRadius="18dp"
                 app:cardElevation="0dp"
                 app:strokeColor="@color/card_stroke"
                 app:strokeWidth="1dp">
@@ -80,22 +80,22 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:padding="18dp">
+                    android:padding="16dp">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="基本情報"
                         android:textColor="@color/accent_light"
-                        android:textSize="14sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <!-- Recipe Name Input -->
                     <com.google.android.material.textfield.TextInputLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:hint="レシピ名 (例: 懸垂)"
+                        android:layout_marginTop="10dp"
+                        android:hint="メニュー名 (例: 上半身トレーニング)"
                         android:textColorHint="@color/text_tertiary"
                         app:boxBackgroundColor="@color/bg_card_secondary"
                         app:boxCornerRadiusBottomEnd="12dp"
@@ -118,8 +118,8 @@
                     <com.google.android.material.textfield.TextInputLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:hint="説明・メモ (任意)"
+                        android:layout_marginTop="10dp"
+                        android:hint="メモ (例: 広背筋・腕を中心に実施)"
                         android:textColorHint="@color/text_tertiary"
                         app:boxBackgroundColor="@color/bg_card_secondary"
                         app:boxCornerRadiusBottomEnd="12dp"
@@ -140,20 +140,20 @@
                 </LinearLayout>
             </androidx.cardview.widget.CardView>
 
-            <!-- 2. Sets and Intervals Configuration -->
+            <!-- 2. Exercises Header -->
             <RelativeLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp">
+                android:layout_marginBottom="10dp">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_alignParentStart="true"
                     android:layout_centerVertical="true"
-                    android:text="セット構成"
+                    android:text="トレーニング種目"
                     android:textColor="@color/text_primary"
-                    android:textSize="16sp"
+                    android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -162,38 +162,39 @@
                     android:layout_height="wrap_content"
                     android:layout_alignParentEnd="true"
                     android:layout_centerVertical="true"
-                    android:text="合計 3セット"
+                    android:text="合計 5種目 / 14セット"
                     android:textColor="@color/accent_cyan"
-                    android:textSize="13sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
             </RelativeLayout>
 
-            <!-- Steps RecyclerView -->
+            <!-- Exercises RecyclerView -->
             <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvEditSteps"
+                android:id="@+id/rvEditExercises"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:nestedScrollingEnabled="false"
-                tools:listitem="@layout/item_recipe_step_edit" />
+                tools:listitem="@layout/item_exercise_edit_card" />
 
-            <!-- Add Set Button -->
+            <!-- Add Exercise Button -->
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnAddStep"
+                android:id="@+id/btnAddExercise"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="48dp"
                 android:layout_marginTop="8dp"
                 android:layout_marginBottom="24dp"
                 android:background="@drawable/btn_stop_bg"
                 android:letterSpacing="0.02"
-                android:text="＋ セットを追加"
+                android:text="＋ 種目を追加"
                 android:textAllCaps="false"
                 android:textColor="@color/accent_light"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold"
                 app:backgroundTint="@null"
                 app:icon="@drawable/ic_add"
                 app:iconGravity="textStart"
-                app:iconPadding="8dp"
+                app:iconPadding="6dp"
+                app:iconSize="16dp"
                 app:iconTint="@color/accent_light" />
 
         </LinearLayout>

@@ -9,6 +9,8 @@ import com.example.trigger_timer.model.StepType;
 import com.example.trigger_timer.model.TrainingRecipe;
 import com.example.trigger_timer.model.TrainingStep;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public class RecipeExecutionManager implements TimerManager.TimerListener {
@@ -27,6 +29,7 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     private final CopyOnWriteArrayList<RecipeExecutionListener> listeners = new CopyOnWriteArrayList<>();
 
     private TrainingRecipe activeRecipe = null;
+    private final List<TrainingStep> executionSteps = new ArrayList<>();
     private int currentStepIndex = -1;
     private boolean isRecipeActive = false;
 
@@ -53,7 +56,7 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     }
 
     public synchronized boolean isRecipeActive() {
-        return isRecipeActive && activeRecipe != null;
+        return isRecipeActive && activeRecipe != null && !executionSteps.isEmpty();
     }
 
     public synchronized TrainingRecipe getActiveRecipe() {
@@ -65,38 +68,40 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     }
 
     public synchronized TrainingStep getCurrentStep() {
-        if (activeRecipe != null && currentStepIndex >= 0 && currentStepIndex < activeRecipe.getSteps().size()) {
-            return activeRecipe.getSteps().get(currentStepIndex);
+        if (isRecipeActive && currentStepIndex >= 0 && currentStepIndex < executionSteps.size()) {
+            return executionSteps.get(currentStepIndex);
         }
         return null;
     }
 
     public synchronized TrainingStep getNextStep() {
-        if (activeRecipe != null && (currentStepIndex + 1) < activeRecipe.getSteps().size()) {
-            return activeRecipe.getSteps().get(currentStepIndex + 1);
+        if (isRecipeActive && (currentStepIndex + 1) < executionSteps.size()) {
+            return executionSteps.get(currentStepIndex + 1);
         }
         return null;
     }
 
     /**
-     * Starts execution of a training recipe from step 0.
+     * Starts execution of a training recipe routine from step 0.
      */
     public synchronized void startRecipe(TrainingRecipe recipe) {
-        if (recipe == null || recipe.getSteps().isEmpty()) {
-            Log.e(TAG, "Cannot start empty recipe");
+        if (recipe == null || recipe.getExercises() == null || recipe.getExercises().isEmpty()) {
+            Log.e(TAG, "Cannot start empty recipe routine");
             return;
         }
 
         this.activeRecipe = recipe;
+        this.executionSteps.clear();
+        this.executionSteps.addAll(recipe.generateExecutionSteps());
         this.currentStepIndex = 0;
         this.isRecipeActive = true;
 
-        Log.d(TAG, "Starting recipe: " + recipe.getName() + " with " + recipe.getSteps().size() + " steps");
+        Log.d(TAG, "Starting recipe routine: " + recipe.getName() + " with " + executionSteps.size() + " generated steps");
 
         notifyRecipeStarted(recipe);
         notifyStepChanged();
 
-        // If the first step is a REST/Timer step, start countdown; otherwise wait in SET
+        // If the first step happens to be a REST step, start timer; otherwise wait in SET
         TrainingStep first = getCurrentStep();
         if (first != null && first.getType() == StepType.REST && first.getDurationSeconds() > 0) {
             TimerManager.getInstance(appContext).start(first.getDurationSeconds());
@@ -104,20 +109,23 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     }
 
     /**
-     * Stops/cancels the active recipe.
+     * Completely stops and resets the active recipe routine.
      */
     public synchronized void stopRecipe() {
         if (!isRecipeActive) return;
         isRecipeActive = false;
+        activeRecipe = null;
+        executionSteps.clear();
+        currentStepIndex = -1;
         TimerManager.getInstance(appContext).stop();
-        Log.d(TAG, "Recipe stopped.");
+        Log.d(TAG, "Recipe routine stopped.");
         notifyRecipeStopped();
     }
 
     /**
-     * Handles EarFun/System Volume UP action during recipe mode:
-     * - If in SET (training): completes the set and starts the next REST interval timer!
-     * - If in REST (timer): skips or starts next step if timer is paused.
+     * Handles EarFun / System Volume UP action during recipe mode:
+     * - If in SET (active workout set): completes the set and immediately launches the REST interval timer!
+     * - If in REST (timer interval): resumes timer if paused.
      */
     public synchronized void handleVolumeUpTrigger() {
         if (!isRecipeActive || activeRecipe == null) return;
@@ -125,22 +133,21 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
         TrainingStep current = getCurrentStep();
         if (current == null) return;
 
-        Log.d(TAG, "handleVolumeUpTrigger in recipe mode, current step: " + current.getTitle() + " (" + current.getType() + ")");
+        Log.d(TAG, "handleVolumeUpTrigger in recipe mode, current: " + current.getTitle() + " (" + current.getType() + ")");
 
         if (current.getType() == StepType.SET) {
-            // User finished this set -> Advance to next step (REST timer)
+            // User finished this set -> Advance to next REST interval step
             advanceToNextStep();
         } else if (current.getType() == StepType.REST) {
             TimerManager timerManager = TimerManager.getInstance(appContext);
             if (!timerManager.isRunning() && timerManager.getState() != TimerManager.TimerState.FINISHING) {
-                // If interval was stopped, resume it
                 timerManager.start(timerManager.getRemainingSeconds() > 0 ? timerManager.getRemainingSeconds() : current.getDurationSeconds());
             }
         }
     }
 
     /**
-     * Handles EarFun/System Volume DOWN action during recipe mode:
+     * Handles EarFun / System Volume DOWN action during recipe mode:
      * - Stops current countdown timer if active.
      */
     public synchronized void handleVolumeDownTrigger() {
@@ -155,11 +162,15 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
         if (!isRecipeActive || activeRecipe == null) return;
 
         currentStepIndex++;
-        if (currentStepIndex >= activeRecipe.getSteps().size()) {
-            // Completed all steps!
-            Log.d(TAG, "All steps in recipe finished!");
+        if (currentStepIndex >= executionSteps.size()) {
+            // Completed entire recipe routine!
+            Log.d(TAG, "All steps in routine finished!");
+            TrainingRecipe finishedRecipe = activeRecipe;
             isRecipeActive = false;
-            notifyRecipeCompleted(activeRecipe);
+            activeRecipe = null;
+            executionSteps.clear();
+            currentStepIndex = -1;
+            notifyRecipeCompleted(finishedRecipe);
             return;
         }
 
@@ -193,12 +204,12 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
                 if (isRecipeActive && activeRecipe != null) {
                     TrainingStep current = getCurrentStep();
                     if (current != null && current.getType() == StepType.REST) {
-                        Log.d(TAG, "Rest step finished -> Advancing to next step");
+                        Log.d(TAG, "Rest step finished -> Advancing to next set");
                         advanceToNextStep();
                     }
                 }
             }
-        }, 1200); // Wait for completion tone and ducking restore
+        }, 1200); // Allow completion tone and audio ducking restoration to complete
     }
 
     @Override

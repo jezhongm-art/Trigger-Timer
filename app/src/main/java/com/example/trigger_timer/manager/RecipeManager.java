@@ -4,9 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
 
-import com.example.trigger_timer.model.StepType;
+import com.example.trigger_timer.model.Exercise;
 import com.example.trigger_timer.model.TrainingRecipe;
-import com.example.trigger_timer.model.TrainingStep;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -17,7 +16,7 @@ import java.util.List;
 public class RecipeManager {
     private static final String TAG = "RecipeManager";
     private static final String PREF_NAME = "training_recipes_pref";
-    private static final String KEY_RECIPES_JSON = "recipes_json_list";
+    private static final String KEY_RECIPES_JSON = "recipes_json_list_v2";
     private static final String KEY_SELECTED_RECIPE_ID = "selected_recipe_id";
 
     private static RecipeManager instance;
@@ -121,6 +120,11 @@ public class RecipeManager {
     private synchronized void loadRecipes() {
         recipes.clear();
         String json = preferences.getString(KEY_RECIPES_JSON, null);
+        if (json == null || json.isEmpty()) {
+            // Check legacy key
+            json = preferences.getString("recipes_json_list", null);
+        }
+
         if (json != null && !json.isEmpty()) {
             try {
                 JSONArray arr = new JSONArray(json);
@@ -146,40 +150,39 @@ public class RecipeManager {
     }
 
     /**
-     * Initializes default preset recipes for the user on first launch.
+     * Initializes default preset routines based on multi-exercise structure.
      */
     private void initDefaultPresets() {
-        // Preset 1: 懸垂 (3セット, 各2:00, 最後2:30)
-        TrainingRecipe pullups = new TrainingRecipe("懸垂 (チンニング)", "広背筋と腕の自重トレーニング");
-        List<TrainingStep> steps1 = new ArrayList<>();
-        steps1.add(new TrainingStep(StepType.SET, 1, 0, "セット 1"));
-        steps1.add(new TrainingStep(StepType.REST, 1, 120, "インターバル 2:00"));
-        steps1.add(new TrainingStep(StepType.SET, 2, 0, "セット 2"));
-        steps1.add(new TrainingStep(StepType.REST, 2, 120, "インターバル 2:00"));
-        steps1.add(new TrainingStep(StepType.SET, 3, 0, "セット 3"));
-        steps1.add(new TrainingStep(StepType.REST, 3, 150, "最終インターバル 2:30"));
-        pullups.setSteps(steps1);
-        recipes.add(pullups);
+        // Preset 1: 上半身トレーニング
+        TrainingRecipe upperBody = new TrainingRecipe("上半身トレーニング", "広背筋・腕を中心に実施");
+        List<Exercise> exList1 = new ArrayList<>();
+        exList1.add(new Exercise("懸垂 (チンニング)", 3, 120));
+        exList1.add(new Exercise("ダンベルロウ", 3, 90));
+        exList1.add(new Exercise("ハンドロー", 3, 90));
+        exList1.add(new Exercise("アームカール", 3, 60));
+        exList1.add(new Exercise("リバースカール", 2, 60));
+        upperBody.setExercises(exList1);
+        recipes.add(upperBody);
 
-        // Preset 2: ベンチプレス (4セット, 各3:00)
-        TrainingRecipe bench = new TrainingRecipe("ベンチプレス", "大胸筋のメイン種目 (高重量インターバル)");
-        List<TrainingStep> steps2 = new ArrayList<>();
-        for (int i = 1; i <= 4; i++) {
-            steps2.add(new TrainingStep(StepType.SET, i, 0, "セット " + i));
-            steps2.add(new TrainingStep(StepType.REST, i, 180, i == 4 ? "メニュー完了休憩 3:00" : "インターバル 3:00"));
-        }
-        bench.setSteps(steps2);
-        recipes.add(bench);
+        // Preset 2: 胸・肩・三頭トレーニング
+        TrainingRecipe chestShoulder = new TrainingRecipe("胸・肩・三頭トレーニング", "プッシュ系種目の高強度ルーティン");
+        List<Exercise> exList2 = new ArrayList<>();
+        exList2.add(new Exercise("ベンチプレス", 4, 180));
+        exList2.add(new Exercise("インクラインダンベルプレス", 3, 120));
+        exList2.add(new Exercise("サイドレイズ", 4, 90));
+        exList2.add(new Exercise("トライセプスエクステンション", 3, 90));
+        chestShoulder.setExercises(exList2);
+        recipes.add(chestShoulder);
 
-        // Preset 3: スクワット (5セット, 各2:30)
-        TrainingRecipe squat = new TrainingRecipe("スクワット", "下半身全体の強化メニュー");
-        List<TrainingStep> steps3 = new ArrayList<>();
-        for (int i = 1; i <= 5; i++) {
-            steps3.add(new TrainingStep(StepType.SET, i, 0, "セット " + i));
-            steps3.add(new TrainingStep(StepType.REST, i, 150, i == 5 ? "終了休憩 2:30" : "インターバル 2:30"));
-        }
-        squat.setSteps(steps3);
-        recipes.add(squat);
+        // Preset 3: 下半身・体幹トレーニング
+        TrainingRecipe lowerBody = new TrainingRecipe("下半身・体幹トレーニング", "脚全体の筋肥大と体幹強化");
+        List<Exercise> exList3 = new ArrayList<>();
+        exList3.add(new Exercise("スクワット", 5, 150));
+        exList3.add(new Exercise("レッグプレス", 4, 120));
+        exList3.add(new Exercise("カーフレイズ", 4, 60));
+        exList3.add(new Exercise("プランク", 3, 60));
+        lowerBody.setExercises(exList3);
+        recipes.add(lowerBody);
 
         persistRecipes();
     }
