@@ -11,30 +11,32 @@ import java.util.List;
  * Builds structured hierarchical prompt context for Gemini 3.7 Flash:
  * 1. Role & Anti-hallucination rules
  * 2. Structured Output JSON schema instruction for chat vs. recipe creation
- * 3. Scoped recipe context (CURRENT_RECIPE: single active recipe vs. NONE: zero recipe data)
+ * 3. Scoped recipe context:
+ *    - NONE: Zero recipe data (no recipe section generated at all)
+ *    - CURRENT_RECIPE / SELECTED_RECIPE: Single target recipe only
  * 4. Long-term memory & compressed summary
  */
 public class GeminiPromptBuilder {
 
     /**
-     * Builds the complete system instruction based on the active reference mode (CURRENT_RECIPE or NONE).
+     * Builds the complete system instruction based on the active reference mode.
      */
     public static String buildSystemInstruction(ContextScope scope,
-                                               TrainingRecipe currentRecipe,
+                                               TrainingRecipe targetRecipe,
                                                ConversationMemory longTermMemory) {
         StringBuilder sb = new StringBuilder();
 
         // 1. Core Role & System Instructions
         sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです。\n");
-        if (scope == ContextScope.CURRENT_RECIPE) {
-            sb.append("ユーザーが現在選択しているトレーニングレシピの構造（種目名、セット数、インターバル秒数）を正確に理解して回答や新規レシピ提案を行ってください。\n\n");
-        } else {
+        if (scope == ContextScope.NONE) {
             sb.append("トレーニング理論、筋トレのフォーム、ウォーミングアップ、栄養、休養などについて専門的かつ分かりやすく回答を行ってください。\n\n");
+        } else {
+            sb.append("ユーザーが参照しているトレーニングレシピの構造（種目名、セット数、インターバル秒数）を正確に理解して回答や新規レシピ提案を行ってください。\n\n");
         }
 
         sb.append("【回答ルール】\n");
-        if (scope == ContextScope.CURRENT_RECIPE) {
-            sb.append("1. 選択中レシピデータ（種目名、種目数、セット数、インターバル時間）の質問には、登録内容に忠実に正確に答えてください。\n");
+        if (scope != ContextScope.NONE && targetRecipe != null) {
+            sb.append("1. 参照レシピデータ（種目名、種目数、セット数、インターバル時間）の質問には、登録内容に忠実に正確に答えてください。\n");
         }
         sb.append("2. 【重要】アプリには「回数 (reps)」「重量 (kg)」「PR」「過去記録」「カロリー」等は保存されていません。登録外の情報を推測・創作してはいけません。質問されたら「回数や重量は登録されていません」と明答してください。\n");
         sb.append("3. 一般論を述べる場合は「一般的には〜」と補足してください。絵文字は使用しないでください。\n\n");
@@ -66,18 +68,10 @@ public class GeminiPromptBuilder {
         sb.append("  }\n");
         sb.append("}\n\n");
 
-        // 3. Scoped Recipe Context Data
-        if (scope == ContextScope.CURRENT_RECIPE) {
-            sb.append("【現在選択中のトレーニングレシピデータ】\n");
-            if (currentRecipe != null) {
-                sb.append(formatCompactRecipe(currentRecipe)).append("\n");
-            } else {
-                sb.append("※ 現在選択されているレシピはありません。一般的なトレーニング理論に基づいて回答してください。\n\n");
-            }
-        } else {
-            // Mode: NONE (Zero recipe data injected)
-            sb.append("【参照モード】\n");
-            sb.append("※ 現在は「レシピを参照しない（一般会話）」モードです。特定のレシピデータに依存せず、一般的なトレーニング理論やアドバイスを提供してください。\n\n");
+        // 3. Scoped Recipe Context Data (Only when scope is NOT NONE and recipe is present)
+        if (scope != ContextScope.NONE && targetRecipe != null) {
+            sb.append("【参照中のトレーニングレシピデータ】\n");
+            sb.append(formatCompactRecipe(targetRecipe)).append("\n");
         }
 
         // 4. Long-term Memory & Compressed History
@@ -92,7 +86,7 @@ public class GeminiPromptBuilder {
      * Formats a single recipe into a high-density, token-efficient, compact text representation.
      */
     private static String formatCompactRecipe(TrainingRecipe recipe) {
-        if (recipe == null) return "(なし)";
+        if (recipe == null) return "";
         StringBuilder sb = new StringBuilder();
         String name = (recipe.getName() != null && !recipe.getName().trim().isEmpty()) ? recipe.getName() : "名称未設定";
         List<Exercise> exercises = recipe.getExercises();

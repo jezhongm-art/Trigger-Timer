@@ -6,8 +6,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
-import com.example.trigger_timer.ai.model.ConversationMemory;
 import com.example.trigger_timer.manager.ApiKeyManager;
+import com.example.trigger_timer.manager.RecipeManager;
 import com.example.trigger_timer.model.TrainingRecipe;
 
 import java.util.ArrayList;
@@ -15,29 +15,33 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Manages chat session state, persistent message history, ContextScope switching, and coordinates auto-compression with Gemini 3.7 Flash.
- * Implements Singleton pattern to ensure a Single Source of Truth across Activity lifecycles.
- * Supports CURRENT_RECIPE and NONE (no reference) modes.
+ * High-performance state manager and Single Source of Truth for Gemini AI Chat.
+ * Supports three distinct reference modes:
+ * 1. NONE: Zero recipe data injected (general fitness Q&A).
+ * 2. CURRENT_RECIPE: Injects only the currently active training recipe.
+ * 3. SELECTED_RECIPE: Injects only the single recipe explicitly chosen by user.
  */
 public class GeminiChatManager {
     private static final String TAG = "GeminiChatManager";
     private static final String PREFS_NAME = "gemini_chat_prefs";
-    private static final String KEY_CONTEXT_SCOPE = "key_context_scope";
+    private static final String KEY_CONTEXT_SCOPE = "context_scope";
+    private static final String KEY_SELECTED_RECIPE_ID = "ai_selected_recipe_id";
 
     public interface ChatListener {
         void onMessageAdded(ChatMessage message);
         void onMessageUpdated(ChatMessage message);
         void onLoadingStateChanged(boolean isLoading);
-        default void onRetryStateChanged(String retryMessage) {}
-        default void onContextScopeChanged(ContextScope scope) {}
+        void onHistoryReloaded();
+        void onRetryStateChanged(String retryMessage);
+        void onContextScopeChanged(ContextScope scope);
     }
 
     private static GeminiChatManager instance;
-
     private final Context appContext;
     private final SharedPreferences chatPrefs;
     private final ApiKeyManager apiKeyManager;
     private final RecipeContextProvider contextProvider;
+    private final RecipeManager recipeManager;
     private final MemoryManager memoryManager;
     private final ChatHistoryRepository historyRepository;
     private final GeminiClient geminiClient;
@@ -48,12 +52,14 @@ public class GeminiChatManager {
     private final List<ChatListener> listeners = new ArrayList<>();
     private boolean isLoading = false;
     private ContextScope contextScope = ContextScope.CURRENT_RECIPE;
+    private String selectedRecipeId = null;
 
     private GeminiChatManager(Context context) {
         this.appContext = context.getApplicationContext();
         this.chatPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         this.apiKeyManager = ApiKeyManager.getInstance(appContext);
         this.contextProvider = new RecipeContextProvider(appContext);
+        this.recipeManager = RecipeManager.getInstance(appContext);
         this.memoryManager = MemoryManager.getInstance(appContext);
         this.historyRepository = ChatHistoryRepository.getInstance(appContext);
         this.geminiClient = new GeminiClient();
@@ -72,10 +78,19 @@ public class GeminiChatManager {
 
     private void loadSavedScope() {
         String saved = chatPrefs.getString(KEY_CONTEXT_SCOPE, ContextScope.CURRENT_RECIPE.name());
+        this.selectedRecipeId = chatPrefs.getString(KEY_SELECTED_RECIPE_ID, null);
         try {
             this.contextScope = ContextScope.valueOf(saved);
         } catch (Exception e) {
             this.contextScope = ContextScope.CURRENT_RECIPE;
+        }
+
+        // Validate selected recipe existence
+        if (contextScope == ContextScope.SELECTED_RECIPE) {
+            if (selectedRecipeId == null || recipeManager.getRecipeById(selectedRecipeId) == null) {
+                this.contextScope = ContextScope.NONE;
+                this.selectedRecipeId = null;
+            }
         }
     }
 
@@ -84,10 +99,39 @@ public class GeminiChatManager {
     }
 
     public synchronized void setContextScope(ContextScope scope) {
-        if (scope == null || this.contextScope == scope) return;
+        if (scope == null) return;
         this.contextScope = scope;
         chatPrefs.edit().putString(KEY_CONTEXT_SCOPE, scope.name()).apply();
         Log.d(TAG, "ContextScope updated to: " + scope.name());
+        notifyScopeChanged(scope);
+    }
+
+    public synchronized String getSelectedRecipeId() {
+        return selectedRecipeId;
+    }
+
+    public synchronized TrainingRecipe getSelectedRecipe() {
+        if (selectedRecipeId != null) {
+            TrainingRecipe r = recipeManager.getRecipeById(selectedRecipeId);
+            if (r != null) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    public synchronized void setSelectedRecipe(String recipeId) {
+        this.selectedRecipeId = recipeId;
+        this.contextScope = ContextScope.SELECTED_RECIPE;
+        chatPrefs.edit()
+                .putString(KEY_CONTEXT_SCOPE, ContextScope.SELECTED_RECIPE.name())
+                .putString(KEY_SELECTED_RECIPE_ID, recipeId)
+                .apply();
+        Log.d(TAG, "Selected recipe set to id=" + recipeId);
+        notifyScopeChanged(ContextScope.SELECTED_RECIPE);
+    }
+
+    private void notifyScopeChanged(ContextScope scope) {
         mainHandler.post(() -> {
             for (ChatListener l : listeners) {
                 l.onContextScopeChanged(scope);
@@ -138,18 +182,10 @@ public class GeminiChatManager {
     public synchronized void initWelcomeMessage() {
         if (!messageHistory.isEmpty()) return;
 
-        TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
-
         StringBuilder sb = new StringBuilder();
         sb.append("こんにちは！Trigger TimerのAIアシスタントです（Gemini 3.7 Flash連携）。\n\n");
-        if (currentRecipe != null) {
-            sb.append("現在「").append(currentRecipe.getName()).append("」のレシピ情報（")
-                    .append(currentRecipe.getExercises().size()).append("種目 / ")
-                    .append(currentRecipe.getTotalSets()).append("セット）を参照可能です。\n\n");
-        } else {
-            sb.append("一般的な筋トレ理論、フォーム、休養、栄養などの質問はもちろん、新しいメニューの提案も行えます。\n\n");
-        }
-        sb.append("上部の参照切り替えから「参照しない」を選択すると、一般的なトレーニング相談をトークン消費を抑えて行えます。\n");
+        sb.append("筋トレ理論、フォーム、休養、栄養などの一般的な相談はもちろん、メニューの提案や既存レシピの確認・解説も行えます。\n\n");
+        sb.append("上部の参照切り替えから「参照しない（一般会話）」「現在のレシピ」「レシピを選択」を切り替えることができます。\n");
         sb.append("「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することも可能です。");
 
         ChatMessage welcome = new ChatMessage(ChatMessage.Sender.AI, sb.toString());
@@ -221,20 +257,33 @@ public class GeminiChatManager {
         setLoading(true);
         notifyRetryState(null);
 
-        // Fetch fresh live recipe data only if scope is CURRENT_RECIPE
+        // Determine target single recipe strictly based on mode
         ContextScope activeScope = this.contextScope;
-        TrainingRecipe currentRecipe = (activeScope == ContextScope.CURRENT_RECIPE)
-                ? contextProvider.getCurrentRecipe()
-                : null;
+        TrainingRecipe targetRecipe = null;
+
+        if (activeScope == ContextScope.CURRENT_RECIPE) {
+            targetRecipe = contextProvider.getCurrentRecipe();
+        } else if (activeScope == ContextScope.SELECTED_RECIPE) {
+            targetRecipe = getSelectedRecipe();
+            if (targetRecipe == null) {
+                // Recipe was deleted -> Fallback to NONE safely
+                activeScope = ContextScope.NONE;
+                setContextScope(ContextScope.NONE);
+            }
+        } else {
+            // Mode: NONE -> Do not fetch recipes, keep targetRecipe null
+            targetRecipe = null;
+        }
 
         // Prepare context using pastHistory
         String baseSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                 activeScope,
-                currentRecipe,
+                targetRecipe,
                 memoryManager.getMemory()
         );
 
-        final TrainingRecipe fCurrent = currentRecipe;
+        final ContextScope finalScope = activeScope;
+        final TrainingRecipe finalTargetRecipe = targetRecipe;
 
         compressionManager.prepareContextForSending(
                 apiKey,
@@ -243,8 +292,8 @@ public class GeminiChatManager {
                 cleanText,
                 (finalRecentPastMessages, activeMemory) -> {
                     String finalSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
-                            activeScope,
-                            fCurrent,
+                            finalScope,
+                            finalTargetRecipe,
                             activeMemory
                     );
 
@@ -340,6 +389,14 @@ public class GeminiChatManager {
         });
     }
 
+    private void notifyRetryState(String retryMessage) {
+        mainHandler.post(() -> {
+            for (ChatListener l : listeners) {
+                l.onRetryStateChanged(retryMessage);
+            }
+        });
+    }
+
     private void notifyMessageAdded(ChatMessage message) {
         mainHandler.post(() -> {
             for (ChatListener l : listeners) {
@@ -348,18 +405,10 @@ public class GeminiChatManager {
         });
     }
 
-    private void notifyRetryState(String message) {
-        mainHandler.post(() -> {
-            for (ChatListener l : listeners) {
-                l.onRetryStateChanged(message);
-            }
-        });
-    }
-
     private void notifyHistoryReload() {
         mainHandler.post(() -> {
             for (ChatListener l : listeners) {
-                l.onContextScopeChanged(contextScope);
+                l.onHistoryReloaded();
             }
         });
     }

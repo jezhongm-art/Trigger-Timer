@@ -31,8 +31,11 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import java.util.List;
 
-public class AiChatActivity extends AppCompatActivity
-        implements GeminiChatManager.ChatListener, ChatMessageAdapter.OnRecipeProposalActionListener {
+public class AiChatActivity extends AppCompatActivity implements
+        GeminiChatManager.ChatListener,
+        ChatMessageAdapter.OnRecipeProposalActionListener {
+
+    private static final String TAG = "AiChatActivity";
 
     private ImageView btnBack;
     private TextView tvActiveContextSummary;
@@ -49,9 +52,9 @@ public class AiChatActivity extends AppCompatActivity
     private ImageView btnSendMessage;
 
     private GeminiChatManager chatManager;
-    private ChatMessageAdapter chatAdapter;
     private RecipeContextProvider contextProvider;
     private RecipeManager recipeManager;
+    private ChatMessageAdapter chatAdapter;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,13 +63,16 @@ public class AiChatActivity extends AppCompatActivity
         setContentView(R.layout.activity_ai_chat);
 
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.layoutAiChatRoot), (v, insets) -> {
+            Insets statusBars = insets.getInsets(WindowInsetsCompat.Type.statusBars());
             Insets systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
-            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            v.setPadding(systemBars.left, systemBars.top, systemBars.right, Math.max(systemBars.bottom, ime.bottom));
+            Insets imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime());
+            Insets navInsets = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+
+            int bottomPadding = Math.max(imeInsets.bottom, navInsets.bottom);
+            v.setPadding(systemBars.left, statusBars.top, systemBars.right, bottomPadding);
             return insets;
         });
 
-        // Initialize Managers (Singleton ensures Single Source of Truth)
         chatManager = GeminiChatManager.getInstance(this);
         contextProvider = new RecipeContextProvider(this);
         recipeManager = RecipeManager.getInstance(this);
@@ -74,9 +80,6 @@ public class AiChatActivity extends AppCompatActivity
         initViews();
         setupRecyclerView();
         setupListeners();
-
-        // Immediately listen to manager events to ensure zero-latency user message rendering
-        chatManager.addListener(this);
 
         updateApiKeyBanner();
         updateContextSummary();
@@ -130,6 +133,13 @@ public class AiChatActivity extends AppCompatActivity
         rvChatMessages.setLayoutManager(layoutManager);
         rvChatMessages.setAdapter(chatAdapter);
 
+        // Auto-scroll when keyboard appears and shrinks RecyclerView area
+        rvChatMessages.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (bottom < oldBottom && chatAdapter != null && chatAdapter.getItemCount() > 0) {
+                rvChatMessages.post(() -> rvChatMessages.scrollToPosition(chatAdapter.getItemCount() - 1));
+            }
+        });
+
         chatAdapter.setMessages(chatManager.getMessageHistory());
     }
 
@@ -140,6 +150,13 @@ public class AiChatActivity extends AppCompatActivity
         btnSetupApiKeyBanner.setOnClickListener(v -> openGeminiSettings());
 
         cardScopeSelector.setOnClickListener(v -> showScopeSelectionDialog());
+
+        // Ensure bottom visibility when EditText gains focus
+        etMessageInput.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus && chatAdapter != null && chatAdapter.getItemCount() > 0) {
+                rvChatMessages.postDelayed(() -> rvChatMessages.scrollToPosition(chatAdapter.getItemCount() - 1), 150);
+            }
+        });
 
         btnClearHistory.setOnClickListener(v -> {
             new MaterialAlertDialogBuilder(this)
@@ -158,6 +175,7 @@ public class AiChatActivity extends AppCompatActivity
 
     private void showScopeSelectionDialog() {
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
+        TrainingRecipe selectedRecipe = chatManager.getSelectedRecipe();
 
         String currentRecipeDesc = (currentRecipe != null)
                 ? "現在のレシピ (" + currentRecipe.getName() + ")"
@@ -165,15 +183,68 @@ public class AiChatActivity extends AppCompatActivity
 
         String noneDesc = "参照しない (一般知識・通常会話)";
 
-        String[] options = new String[]{currentRecipeDesc, noneDesc};
-        int currentSelection = (chatManager.getContextScope() == ContextScope.NONE) ? 1 : 0;
+        String selectedRecipeDesc = (selectedRecipe != null)
+                ? "レシピを選択 (" + selectedRecipe.getName() + ")"
+                : "レシピを選択 (全レシピから1つ選択)";
+
+        String[] options = new String[]{currentRecipeDesc, noneDesc, selectedRecipeDesc};
+
+        int currentSelection = 0;
+        ContextScope scope = chatManager.getContextScope();
+        if (scope == ContextScope.NONE) {
+            currentSelection = 1;
+        } else if (scope == ContextScope.SELECTED_RECIPE) {
+            currentSelection = 2;
+        } else {
+            currentSelection = 0;
+        }
 
         new MaterialAlertDialogBuilder(this)
                 .setTitle("AIの参照対象を選択")
                 .setSingleChoiceItems(options, currentSelection, (dialog, which) -> {
-                    ContextScope selectedScope = (which == 1) ? ContextScope.NONE : ContextScope.CURRENT_RECIPE;
-                    chatManager.setContextScope(selectedScope);
+                    dialog.dismiss();
+                    if (which == 0) {
+                        chatManager.setContextScope(ContextScope.CURRENT_RECIPE);
+                        updateContextSummary();
+                    } else if (which == 1) {
+                        chatManager.setContextScope(ContextScope.NONE);
+                        updateContextSummary();
+                    } else if (which == 2) {
+                        showRecipePickerDialog();
+                    }
+                })
+                .setNegativeButton("キャンセル", null)
+                .show();
+    }
+
+    private void showRecipePickerDialog() {
+        List<TrainingRecipe> allRecipes = recipeManager.getAllRecipes();
+        if (allRecipes == null || allRecipes.isEmpty()) {
+            Toast.makeText(this, "保存されているレシピがありません。レシピを作成してください。", Toast.LENGTH_SHORT).show();
+            chatManager.setContextScope(ContextScope.NONE);
+            updateContextSummary();
+            return;
+        }
+
+        String[] names = new String[allRecipes.size()];
+        int selectedIndex = 0;
+        String currentSelectedId = chatManager.getSelectedRecipeId();
+
+        for (int i = 0; i < allRecipes.size(); i++) {
+            TrainingRecipe r = allRecipes.get(i);
+            names[i] = r.getName() + " (" + r.getExercises().size() + "種目 / " + r.getTotalSets() + "セット)";
+            if (r.getId().equals(currentSelectedId)) {
+                selectedIndex = i;
+            }
+        }
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("参照するレシピを選択")
+                .setSingleChoiceItems(names, selectedIndex, (dialog, which) -> {
+                    TrainingRecipe chosen = allRecipes.get(which);
+                    chatManager.setSelectedRecipe(chosen.getId());
                     updateContextSummary();
+                    Toast.makeText(this, "参照対象: 「" + chosen.getName() + "」に設定しました", Toast.LENGTH_SHORT).show();
                     dialog.dismiss();
                 })
                 .setNegativeButton("キャンセル", null)
@@ -204,15 +275,20 @@ public class AiChatActivity extends AppCompatActivity
 
     private void updateContextSummary() {
         ContextScope scope = chatManager.getContextScope();
-        TrainingRecipe current = contextProvider.getCurrentRecipe();
 
         if (scope == ContextScope.NONE) {
             tvScopeSelectorText.setText("参照: なし (一般会話)");
             tvActiveContextSummary.setText("参照: なし (一般知識モード)");
+        } else if (scope == ContextScope.SELECTED_RECIPE) {
+            TrainingRecipe selected = chatManager.getSelectedRecipe();
+            String name = (selected != null) ? selected.getName() : "未選択";
+            tvScopeSelectorText.setText("参照: " + name);
+            tvActiveContextSummary.setText("参照: " + name + " (選択レシピ)");
         } else {
+            TrainingRecipe current = contextProvider.getCurrentRecipe();
             String currentName = (current != null) ? current.getName() : "未選択";
-            tvScopeSelectorText.setText("参照: " + currentName);
-            tvActiveContextSummary.setText("参照: " + currentName);
+            tvScopeSelectorText.setText("参照: 現在のレシピ (" + currentName + ")");
+            tvActiveContextSummary.setText("参照: " + currentName + " (現在のレシピ)");
         }
     }
 
@@ -233,8 +309,14 @@ public class AiChatActivity extends AppCompatActivity
     public void onLoadingStateChanged(boolean isLoading) {
         layoutLoadingBar.setVisibility(isLoading ? View.VISIBLE : View.GONE);
         tvLoadingStatus.setText("AIが回答を作成中...");
-        btnSendMessage.setEnabled(!isLoading);
-        btnSendMessage.setAlpha(isLoading ? 0.4f : 1.0f);
+    }
+
+    @Override
+    public void onHistoryReloaded() {
+        chatAdapter.setMessages(chatManager.getMessageHistory());
+        if (chatAdapter.getItemCount() > 0) {
+            rvChatMessages.scrollToPosition(chatAdapter.getItemCount() - 1);
+        }
     }
 
     @Override

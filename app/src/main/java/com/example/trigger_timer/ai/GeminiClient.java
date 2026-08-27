@@ -78,7 +78,7 @@ public class GeminiClient {
             try {
                 GeminiApiRequest request = new GeminiApiRequest();
                 request.addContent(new Content("user", "Hello"));
-                request.setGenerationConfig(new GenerationConfig(null, 10, "low"));
+                request.setGenerationConfig(new GenerationConfig(null, 10, 0));
 
                 Response<GeminiApiResponse> response = apiService.generateContent(cleanKey, request).execute();
                 int responseCode = response.code();
@@ -154,7 +154,7 @@ public class GeminiClient {
                 GeminiApiRequest request = new GeminiApiRequest();
                 request.setSystemInstruction(new SystemInstruction(compressionSystemInstruction));
                 request.addContent(new Content("user", userContent.toString()));
-                request.setGenerationConfig(new GenerationConfig(0.2, 800, "low"));
+                request.setGenerationConfig(new GenerationConfig(0.2, 800, 0));
 
                 GeminiApiResponse apiResponse = executeRetrofitWithRetry(cleanKey, request, null);
                 long durationMs = System.currentTimeMillis() - startTime;
@@ -203,7 +203,7 @@ public class GeminiClient {
             long startTime = System.currentTimeMillis();
             try {
                 GeminiApiRequest request = buildGenerateRequest(systemInstruction, conversationHistory, newUserMessage);
-                request.setGenerationConfig(new GenerationConfig(0.3, 4096, "low"));
+                request.setGenerationConfig(new GenerationConfig(0.3, 4096, 0));
 
                 int historyCount = (conversationHistory != null) ? conversationHistory.size() : 0;
                 int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
@@ -322,7 +322,7 @@ public class GeminiClient {
     }
 
     /**
-     * Builds typed GeminiApiRequest ensuring strict role alternation rules.
+     * Builds typed GeminiApiRequest ensuring strict role alternation rules and user-first turn.
      */
     private GeminiApiRequest buildGenerateRequest(String systemInstruction,
                                                  List<ChatMessage> conversationHistory,
@@ -334,8 +334,9 @@ public class GeminiClient {
         }
 
         String lastRole = null;
+        boolean hasFirstUserTurn = false;
 
-        // 1. Add valid historical turns
+        // 1. Add valid historical turns (must start with user turn)
         if (conversationHistory != null) {
             for (int i = 0; i < conversationHistory.size(); i++) {
                 ChatMessage msg = conversationHistory.get(i);
@@ -348,6 +349,15 @@ public class GeminiClient {
 
                 String role = (msg.getSender() == ChatMessage.Sender.USER) ? "user" : "model";
 
+                // Gemini API constraint: The first content turn MUST be "user"
+                if (!hasFirstUserTurn) {
+                    if (!"user".equals(role)) {
+                        continue; // Skip leading model turns (e.g. initial welcome message)
+                    }
+                    hasFirstUserTurn = true;
+                }
+
+                // Strict turn alternation: role must alternate
                 if (role.equals(lastRole)) {
                     continue;
                 }
@@ -357,10 +367,15 @@ public class GeminiClient {
             }
         }
 
-        // 2. Add current user message
+        // 2. Ensure current user message is appended as the latest user turn
         if (newUserMessage != null && !newUserMessage.trim().isEmpty()) {
             String trimmedNewMsg = newUserMessage.trim();
-            if (!"user".equals(lastRole)) {
+            if ("user".equals(lastRole) && !request.getContents().isEmpty()) {
+                // If previous turn was user (e.g. retry), update the last turn with the latest message
+                request.getContents().get(request.getContents().size() - 1).setParts(
+                        java.util.Collections.singletonList(new Part(trimmedNewMsg))
+                );
+            } else {
                 request.addContent(new Content("user", trimmedNewMsg));
             }
         }

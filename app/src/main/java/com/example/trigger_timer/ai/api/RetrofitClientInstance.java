@@ -20,7 +20,7 @@ public class RetrofitClientInstance {
         if (apiService == null) {
             OkHttpClient okHttpClient = new OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(35, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS)
                     .writeTimeout(15, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true)
                     .addInterceptor(chain -> {

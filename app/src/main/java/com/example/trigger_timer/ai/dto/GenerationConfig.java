@@ -14,11 +14,11 @@ public class GenerationConfig {
 
     public GenerationConfig() {}
 
-    public GenerationConfig(Double temperature, Integer maxOutputTokens, String thinkingLevel) {
+    public GenerationConfig(Double temperature, Integer maxOutputTokens, Integer thinkingBudget) {
         this.temperature = temperature;
         this.maxOutputTokens = maxOutputTokens;
-        if (thinkingLevel != null) {
-            this.thinkingConfig = new ThinkingConfig(thinkingLevel);
+        if (thinkingBudget != null) {
+            this.thinkingConfig = new ThinkingConfig(thinkingBudget);
         }
     }
 
