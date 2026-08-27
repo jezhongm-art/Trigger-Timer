@@ -10,16 +10,16 @@ import java.util.List;
 
 /**
  * Manages token threshold estimation, history splitting, and dedicated conversation compression.
- * Uses instantaneous local token estimation (0ms) to eliminate redundant pre-request HTTP roundtrips,
- * ensuring fast and timeout-free Gemini 3.7 Flash chat responses.
+ * Leverages Gemini 3.7 Flash's 1M input token capability by relaxing compression limits,
+ * preserving natural conversational nuance across long multi-turn sessions.
  */
 public class ConversationCompressionManager {
     private static final String TAG = "CompressionManager";
 
-    // Configurable Thresholds
-    public static final int COMPRESSION_THRESHOLD_TOKENS = 2500; // Trigger compression well before limits
-    public static final int TARGET_RECENT_MESSAGES_COUNT = 4;     // Keep recent 4 messages intact
-    public static final int MIN_MESSAGES_FOR_COMPRESSION = 6;     // Don't compress if fewer than 6 messages
+    // Relaxed Thresholds for Gemini 3.7 Flash
+    public static final int COMPRESSION_THRESHOLD_TOKENS = 16000; // Keep up to 16,000 tokens uncompressed
+    public static final int TARGET_RECENT_MESSAGES_COUNT = 16;     // Keep recent 16 messages intact
+    public static final int MIN_MESSAGES_FOR_COMPRESSION = 20;     // Do not compress if fewer than 20 messages
 
     private final Context appContext;
     private final GeminiClient geminiClient;
@@ -54,13 +54,13 @@ public class ConversationCompressionManager {
         if (callback == null) return;
 
         if (pastMessageHistory == null || pastMessageHistory.size() <= MIN_MESSAGES_FOR_COMPRESSION) {
-            // Short history, no compression needed
+            // History is under message threshold, keep all recent messages intact
             List<ChatMessage> recent = extractRecentMessages(pastMessageHistory, TARGET_RECENT_MESSAGES_COUNT);
             callback.onReady(recent, memoryManager.getMemory());
             return;
         }
 
-        // Instantaneous local token estimation (0ms, no network latency)
+        // Local token estimation (0ms, no network roundtrip)
         int estimatedTokens = estimateTokens(systemInstruction, pastMessageHistory, newUserMessage);
         Log.d(TAG, "Local estimated tokens: " + estimatedTokens + " (threshold=" + COMPRESSION_THRESHOLD_TOKENS + ")");
 
@@ -70,7 +70,7 @@ public class ConversationCompressionManager {
             callback.onReady(recent, memoryManager.getMemory());
         } else {
             // Over threshold! Execute compression on older messages
-            Log.d(TAG, "Token threshold exceeded. Triggering background conversation auto-compression.");
+            Log.d(TAG, "Token threshold exceeded (" + estimatedTokens + " > " + COMPRESSION_THRESHOLD_TOKENS + "). Triggering background conversation auto-compression.");
             executeCompression(apiKey, pastMessageHistory, callback);
         }
     }
@@ -126,7 +126,6 @@ public class ConversationCompressionManager {
             @Override
             public void onError(String errorMessage) {
                 Log.w(TAG, "Compression API failed (" + errorMessage + "). Falling back to existing memory without crashing.");
-                // Fallback: safely proceed with recent messages and existing memory
                 callback.onReady(recentMessages, memoryManager.getMemory());
             }
         });

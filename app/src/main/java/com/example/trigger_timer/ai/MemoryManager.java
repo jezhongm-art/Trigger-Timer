@@ -73,7 +73,7 @@ public class MemoryManager {
                 JSONObject json = new JSONObject(jsonStr);
                 this.cachedMemory = ConversationMemory.fromJsonObject(json);
             } catch (Exception e) {
-                Log.e(TAG, "Failed to parse saved conversation memory JSON", e);
+                Log.e(TAG, "source=Memory parse error, falling back to default", e);
                 this.cachedMemory = new ConversationMemory();
             }
         } else {

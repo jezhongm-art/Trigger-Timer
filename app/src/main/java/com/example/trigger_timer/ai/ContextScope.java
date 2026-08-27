@@ -1,13 +1,13 @@
 package com.example.trigger_timer.ai;
 
 /**
- * Defines the reference scope for AI recipe context:
- * - CURRENT_RECIPE: Only sends the currently selected active recipe (token-efficient).
- * - ALL_RECIPES: Sends all registered recipes to allow cross-recipe comparison and global analysis.
+ * Defines the reference mode for AI recipe context:
+ * - CURRENT_RECIPE: Only sends the currently selected active training recipe.
+ * - NONE: Sends zero recipe data, allowing general workout Q&A and minimizing input tokens.
  */
 public enum ContextScope {
     CURRENT_RECIPE("現在のレシピ"),
-    ALL_RECIPES("すべてのレシピ");
+    NONE("参照しない");
 
     private final String displayName;
 

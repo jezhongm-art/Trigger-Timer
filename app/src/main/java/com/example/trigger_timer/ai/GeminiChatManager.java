@@ -17,7 +17,7 @@ import java.util.List;
 /**
  * Manages chat session state, persistent message history, ContextScope switching, and coordinates auto-compression with Gemini 3.7 Flash.
  * Implements Singleton pattern to ensure a Single Source of Truth across Activity lifecycles.
- * Guarantees immediate main-thread dispatching for zero-latency user message rendering and timeout recovery.
+ * Supports CURRENT_RECIPE and NONE (no reference) modes.
  */
 public class GeminiChatManager {
     private static final String TAG = "GeminiChatManager";
@@ -133,28 +133,24 @@ public class GeminiChatManager {
     }
 
     /**
-     * Initializes default welcome message with current recipe context summary and persists it.
+     * Initializes default welcome message and persists it.
      */
     public synchronized void initWelcomeMessage() {
         if (!messageHistory.isEmpty()) return;
 
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
-        List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
-        int allCount = allRecipes != null ? allRecipes.size() : 0;
 
         StringBuilder sb = new StringBuilder();
         sb.append("こんにちは！Trigger TimerのAIアシスタントです（Gemini 3.7 Flash連携）。\n\n");
         if (currentRecipe != null) {
             sb.append("現在「").append(currentRecipe.getName()).append("」のレシピ情報（")
                     .append(currentRecipe.getExercises().size()).append("種目 / ")
-                    .append(currentRecipe.getTotalSets()).append("セット）を参照可能です。\n");
-        }
-        if (allCount > 1) {
-            sb.append("上部の参照範囲から「すべてのレシピ (全").append(allCount).append("件)」に切り替えると、全メニューの比較や総合的な相談も行えます。\n\n");
+                    .append(currentRecipe.getTotalSets()).append("セット）を参照可能です。\n\n");
         } else {
-            sb.append("\n");
+            sb.append("一般的な筋トレ理論、フォーム、休養、栄養などの質問はもちろん、新しいメニューの提案も行えます。\n\n");
         }
-        sb.append("「今日のメニューを教えて」等の質問はもちろん、「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することもできます。");
+        sb.append("上部の参照切り替えから「参照しない」を選択すると、一般的なトレーニング相談をトークン消費を抑えて行えます。\n");
+        sb.append("「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することも可能です。");
 
         ChatMessage welcome = new ChatMessage(ChatMessage.Sender.AI, sb.toString());
         messageHistory.add(welcome);
@@ -225,18 +221,20 @@ public class GeminiChatManager {
         setLoading(true);
         notifyRetryState(null);
 
-        // Fetch fresh live recipe data from app
-        TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
-        List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
+        // Fetch fresh live recipe data only if scope is CURRENT_RECIPE
         ContextScope activeScope = this.contextScope;
+        TrainingRecipe currentRecipe = (activeScope == ContextScope.CURRENT_RECIPE)
+                ? contextProvider.getCurrentRecipe()
+                : null;
 
-        // Prepare compressed context using pastHistory
+        // Prepare context using pastHistory
         String baseSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                 activeScope,
                 currentRecipe,
-                allRecipes,
                 memoryManager.getMemory()
         );
+
+        final TrainingRecipe fCurrent = currentRecipe;
 
         compressionManager.prepareContextForSending(
                 apiKey,
@@ -246,8 +244,7 @@ public class GeminiChatManager {
                 (finalRecentPastMessages, activeMemory) -> {
                     String finalSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                             activeScope,
-                            currentRecipe,
-                            allRecipes,
+                            fCurrent,
                             activeMemory
                     );
 

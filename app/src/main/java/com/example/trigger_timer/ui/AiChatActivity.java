@@ -158,22 +158,20 @@ public class AiChatActivity extends AppCompatActivity
 
     private void showScopeSelectionDialog() {
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
-        List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
-        int allCount = (allRecipes != null) ? allRecipes.size() : 0;
 
         String currentRecipeDesc = (currentRecipe != null)
-                ? "現在のレシピ (" + currentRecipe.getName() + " " + currentRecipe.getExercises().size() + "種目)"
+                ? "現在のレシピ (" + currentRecipe.getName() + ")"
                 : "現在のレシピ (未選択)";
 
-        String allRecipesDesc = "すべてのレシピ (全" + allCount + "件のメニューを横断参照)";
+        String noneDesc = "参照しない (一般知識・通常会話)";
 
-        String[] options = new String[]{currentRecipeDesc, allRecipesDesc};
-        int currentSelection = (chatManager.getContextScope() == ContextScope.ALL_RECIPES) ? 1 : 0;
+        String[] options = new String[]{currentRecipeDesc, noneDesc};
+        int currentSelection = (chatManager.getContextScope() == ContextScope.NONE) ? 1 : 0;
 
         new MaterialAlertDialogBuilder(this)
                 .setTitle("AIの参照対象を選択")
                 .setSingleChoiceItems(options, currentSelection, (dialog, which) -> {
-                    ContextScope selectedScope = (which == 1) ? ContextScope.ALL_RECIPES : ContextScope.CURRENT_RECIPE;
+                    ContextScope selectedScope = (which == 1) ? ContextScope.NONE : ContextScope.CURRENT_RECIPE;
                     chatManager.setContextScope(selectedScope);
                     updateContextSummary();
                     dialog.dismiss();
@@ -207,18 +205,14 @@ public class AiChatActivity extends AppCompatActivity
     private void updateContextSummary() {
         ContextScope scope = chatManager.getContextScope();
         TrainingRecipe current = contextProvider.getCurrentRecipe();
-        List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
-        int allCount = (allRecipes != null) ? allRecipes.size() : 0;
 
-        if (scope == ContextScope.ALL_RECIPES) {
-            String allText = "参照中: すべてのレシピ (全" + allCount + "件)";
-            tvScopeSelectorText.setText(allText);
-            tvActiveContextSummary.setText("全" + allCount + "件のレシピ参照モード");
+        if (scope == ContextScope.NONE) {
+            tvScopeSelectorText.setText("参照: なし (一般会話)");
+            tvActiveContextSummary.setText("参照: なし (一般知識モード)");
         } else {
-            String currentName = (current != null) ? current.getName() + " (" + current.getExercises().size() + "種目)" : "なし";
-            String currentText = "参照中: 現在のレシピ (" + currentName + ")";
-            tvScopeSelectorText.setText(currentText);
-            tvActiveContextSummary.setText("参照中: " + (current != null ? current.getName() : "なし"));
+            String currentName = (current != null) ? current.getName() : "未選択";
+            tvScopeSelectorText.setText("参照: " + currentName);
+            tvActiveContextSummary.setText("参照: " + currentName);
         }
     }
 

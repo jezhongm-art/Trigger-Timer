@@ -76,9 +76,9 @@ public class ChatHistoryRepository {
                     list.add(msg);
                 }
             }
-            Log.d(TAG, "Chat history loaded successfully (count=" + list.size() + ").");
+            Log.d(TAG, "source=ChatHistory loaded successfully (count=" + list.size() + ").");
         } catch (Exception e) {
-            Log.e(TAG, "Failed to parse chat history JSON from SharedPreferences", e);
+            Log.e(TAG, "source=ChatHistory parse error, falling back to empty list", e);
         }
 
         return list;
