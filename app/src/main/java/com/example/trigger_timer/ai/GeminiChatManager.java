@@ -1,6 +1,7 @@
 package com.example.trigger_timer.ai;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.Log;
 
 import com.example.trigger_timer.ai.model.ConversationMemory;
@@ -12,22 +13,26 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Manages chat session state, complete persistent message history for UI, and coordinates context auto-compression with Gemini 3.7 Flash.
+ * Manages chat session state, persistent message history, ContextScope switching, and coordinates auto-compression with Gemini 3.7 Flash.
  * Implements Singleton pattern to ensure a Single Source of Truth across Activity lifecycles.
  */
 public class GeminiChatManager {
     private static final String TAG = "GeminiChatManager";
+    private static final String PREFS_NAME = "gemini_chat_prefs";
+    private static final String KEY_CONTEXT_SCOPE = "key_context_scope";
 
     public interface ChatListener {
         void onMessageAdded(ChatMessage message);
         void onMessageUpdated(ChatMessage message);
         void onLoadingStateChanged(boolean isLoading);
         default void onRetryStateChanged(String retryMessage) {}
+        default void onContextScopeChanged(ContextScope scope) {}
     }
 
     private static GeminiChatManager instance;
 
     private final Context appContext;
+    private final SharedPreferences chatPrefs;
     private final ApiKeyManager apiKeyManager;
     private final RecipeContextProvider contextProvider;
     private final MemoryManager memoryManager;
@@ -38,9 +43,11 @@ public class GeminiChatManager {
     private final List<ChatMessage> messageHistory = new ArrayList<>();
     private final List<ChatListener> listeners = new ArrayList<>();
     private boolean isLoading = false;
+    private ContextScope contextScope = ContextScope.CURRENT_RECIPE;
 
     private GeminiChatManager(Context context) {
         this.appContext = context.getApplicationContext();
+        this.chatPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         this.apiKeyManager = ApiKeyManager.getInstance(appContext);
         this.contextProvider = new RecipeContextProvider(appContext);
         this.memoryManager = MemoryManager.getInstance(appContext);
@@ -48,6 +55,7 @@ public class GeminiChatManager {
         this.geminiClient = new GeminiClient();
         this.compressionManager = new ConversationCompressionManager(appContext, geminiClient, memoryManager);
 
+        loadSavedScope();
         loadPersistentHistory();
     }
 
@@ -56,6 +64,29 @@ public class GeminiChatManager {
             instance = new GeminiChatManager(context);
         }
         return instance;
+    }
+
+    private void loadSavedScope() {
+        String saved = chatPrefs.getString(KEY_CONTEXT_SCOPE, ContextScope.CURRENT_RECIPE.name());
+        try {
+            this.contextScope = ContextScope.valueOf(saved);
+        } catch (Exception e) {
+            this.contextScope = ContextScope.CURRENT_RECIPE;
+        }
+    }
+
+    public synchronized ContextScope getContextScope() {
+        return contextScope;
+    }
+
+    public synchronized void setContextScope(ContextScope scope) {
+        if (scope == null || this.contextScope == scope) return;
+        this.contextScope = scope;
+        chatPrefs.edit().putString(KEY_CONTEXT_SCOPE, scope.name()).apply();
+        Log.d(TAG, "ContextScope updated to: " + scope.name());
+        for (ChatListener l : listeners) {
+            l.onContextScopeChanged(scope);
+        }
     }
 
     private synchronized void loadPersistentHistory() {
@@ -102,13 +133,20 @@ public class GeminiChatManager {
         if (!messageHistory.isEmpty()) return;
 
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
+        List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
+        int allCount = allRecipes != null ? allRecipes.size() : 0;
+
         StringBuilder sb = new StringBuilder();
         sb.append("こんにちは！Trigger TimerのAIアシスタントです（Gemini 3.7 Flash連携）。\n\n");
         if (currentRecipe != null) {
             sb.append("現在「").append(currentRecipe.getName()).append("」のレシピ情報（")
-                    .append(currentRecipe.getExercises().size()).append("種目）を把握しています。\n\n");
+                    .append(currentRecipe.getExercises().size()).append("種目 / ")
+                    .append(currentRecipe.getTotalSets()).append("セット）を参照可能です。\n");
+        }
+        if (allCount > 1) {
+            sb.append("上部の参照範囲から「すべてのレシピ (全").append(allCount).append("件)」に切り替えると、全メニューの比較や総合的な相談も行えます。\n\n");
         } else {
-            sb.append("保存されているトレーニングレシピの内容を把握して質問にお答えします。\n\n");
+            sb.append("\n");
         }
         sb.append("「今日のメニューを教えて」等の質問はもちろん、「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することもできます。");
 
@@ -119,7 +157,7 @@ public class GeminiChatManager {
     }
 
     /**
-     * Sends a new user message to Gemini 3.7 Flash with immediate persistence, auto-compressed context, and retry handling.
+     * Sends a new user message to Gemini 3.7 Flash with immediate persistence, dynamic scoped context, and retry handling.
      */
     public synchronized void sendMessage(String userText) {
         if (userText == null || userText.trim().isEmpty() || isLoading) {
@@ -153,9 +191,11 @@ public class GeminiChatManager {
         // 2. Fetch fresh live recipe data from app
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
         List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
+        ContextScope activeScope = this.contextScope;
 
         // 3. Prepare compressed context for API transmission without modifying full persistent messageHistory
         String baseSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
+                activeScope,
                 currentRecipe,
                 allRecipes,
                 memoryManager.getMemory()
@@ -168,6 +208,7 @@ public class GeminiChatManager {
                 cleanText,
                 (finalRecentMessages, activeMemory) -> {
                     String finalSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
+                            activeScope,
                             currentRecipe,
                             allRecipes,
                             activeMemory

@@ -12,7 +12,7 @@ import java.util.Locale;
  * Builds structured hierarchical prompt context for Gemini 3.7 Flash:
  * 1. Role & Anti-hallucination rules
  * 2. Structured Output JSON schema instruction for chat vs. recipe creation
- * 3. Current live training recipe data (placed upfront for implicit context caching)
+ * 3. Live training recipe data based on selected ContextScope (CURRENT_RECIPE vs. ALL_RECIPES)
  * 4. Long-term memory & compressed summary
  */
 public class GeminiPromptBuilder {
@@ -20,7 +20,8 @@ public class GeminiPromptBuilder {
     /**
      * Builds the complete system instruction with recipe context, long-term memory, and structured output rules.
      */
-    public static String buildSystemInstruction(TrainingRecipe currentRecipe,
+    public static String buildSystemInstruction(ContextScope scope,
+                                               TrainingRecipe currentRecipe,
                                                List<TrainingRecipe> allRecipes,
                                                ConversationMemory longTermMemory) {
         StringBuilder sb = new StringBuilder();
@@ -38,7 +39,7 @@ public class GeminiPromptBuilder {
         // 2. Structured Output Instructions (Chat vs Recipe Creation)
         sb.append("【出力形式（Structured JSON Schema）】\n");
         sb.append("すべての回答は必ず以下のJSON形式（Markdownのコードブロックなし、プレーンなJSON）のみを出力してください。\n\n");
-        sb.append("A. 通常の会話・質問・アドバイスの場合:\n");
+        sb.append("A. 通常の会話・質問・アドバイス・比較の場合:\n");
         sb.append("{\n");
         sb.append("  \"action\": \"chat\",\n");
         sb.append("  \"message\": \"ユーザーへの丁寧な回答文（絵文字なし）\"\n");
@@ -63,22 +64,30 @@ public class GeminiPromptBuilder {
         sb.append("  }\n");
         sb.append("}\n\n");
 
-        // 3. Current Recipe Data (Placed upfront for prompt caching optimization)
+        // 3. Recipe Context Data (Scoped according to ContextScope)
         sb.append("【ユーザーが登録している最新トレーニングレシピデータ】\n");
-        if (currentRecipe != null) {
-            sb.append("■ 現在選択中のレシピ:\n");
-            sb.append(formatSingleRecipe(currentRecipe)).append("\n");
-        }
 
-        if (allRecipes != null && !allRecipes.isEmpty()) {
-            sb.append("■ 登録されている全レシピ一覧 (計 ").append(allRecipes.size()).append(" 件):\n");
-            for (int i = 0; i < allRecipes.size(); i++) {
-                TrainingRecipe r = allRecipes.get(i);
-                sb.append("--- [レシピ ").append(i + 1).append(": ").append(r.getName()).append("] ---\n");
-                sb.append(formatSingleRecipe(r)).append("\n");
+        if (scope == ContextScope.ALL_RECIPES) {
+            sb.append("※ 現在は「全レシピ参照モード」です。保存されているすべてのレシピを参照し、複数レシピの比較や横断的な質問（例: セット数の比較、インターバルの比較、部位ごとの構成の違い）にも正確に回答してください。\n\n");
+            if (allRecipes != null && !allRecipes.isEmpty()) {
+                sb.append("■ 登録されている全レシピ一覧 (計 ").append(allRecipes.size()).append(" 件):\n");
+                for (int i = 0; i < allRecipes.size(); i++) {
+                    TrainingRecipe r = allRecipes.get(i);
+                    sb.append("--- [レシピ ").append(i + 1).append(": ").append(r.getName()).append("] ---\n");
+                    sb.append(formatSingleRecipe(r)).append("\n");
+                }
+            } else {
+                sb.append("※ 現在、アプリ内に登録されているレシピはありません。\n");
             }
-        } else if (currentRecipe == null) {
-            sb.append("※ 現在、アプリ内に登録されているレシピはありません。\n");
+        } else {
+            // CURRENT_RECIPE Scope (Token-optimized)
+            sb.append("※ 現在は「現在のレシピ参照モード」です。選択中のレシピに焦点を当てて回答してください。\n\n");
+            if (currentRecipe != null) {
+                sb.append("■ 現在選択中のレシピ:\n");
+                sb.append(formatSingleRecipe(currentRecipe)).append("\n");
+            } else {
+                sb.append("※ 現在選択されているレシピはありません。\n");
+            }
         }
 
         // 4. Long-term Memory & Compressed History
@@ -103,7 +112,7 @@ public class GeminiPromptBuilder {
             return sb.toString();
         }
 
-        sb.append("種目数: ").append(exercises.size()).append(" 種目\n");
+        sb.append("種目数: ").append(exercises.size()).append(" 種目 / 合計 ").append(recipe.getTotalSets()).append(" セット\n");
         for (int i = 0; i < exercises.size(); i++) {
             Exercise ex = exercises.get(i);
             sb.append("  種目 ").append(i + 1).append(": ").append(ex.getName())

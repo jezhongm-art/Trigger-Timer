@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.trigger_timer.R;
 import com.example.trigger_timer.ai.ChatMessage;
+import com.example.trigger_timer.ai.ContextScope;
 import com.example.trigger_timer.ai.GeminiChatManager;
 import com.example.trigger_timer.ai.RecipeContextProvider;
 import com.example.trigger_timer.manager.RecipeManager;
@@ -37,6 +38,8 @@ public class AiChatActivity extends AppCompatActivity
     private TextView tvActiveContextSummary;
     private ImageView btnClearHistory;
     private ImageView btnGeminiSettings;
+    private CardView cardScopeSelector;
+    private TextView tvScopeSelectorText;
     private CardView cardApiKeyBanner;
     private MaterialButton btnSetupApiKeyBanner;
     private RecyclerView rvChatMessages;
@@ -105,6 +108,8 @@ public class AiChatActivity extends AppCompatActivity
         tvActiveContextSummary = findViewById(R.id.tvActiveContextSummary);
         btnClearHistory = findViewById(R.id.btnClearHistory);
         btnGeminiSettings = findViewById(R.id.btnGeminiSettings);
+        cardScopeSelector = findViewById(R.id.cardScopeSelector);
+        tvScopeSelectorText = findViewById(R.id.tvScopeSelectorText);
         cardApiKeyBanner = findViewById(R.id.cardApiKeyBanner);
         btnSetupApiKeyBanner = findViewById(R.id.btnSetupApiKeyBanner);
         rvChatMessages = findViewById(R.id.rvChatMessages);
@@ -130,6 +135,8 @@ public class AiChatActivity extends AppCompatActivity
         btnGeminiSettings.setOnClickListener(v -> openGeminiSettings());
         btnSetupApiKeyBanner.setOnClickListener(v -> openGeminiSettings());
 
+        cardScopeSelector.setOnClickListener(v -> showScopeSelectionDialog());
+
         btnClearHistory.setOnClickListener(v -> {
             new MaterialAlertDialogBuilder(this)
                     .setTitle("会話履歴のクリア")
@@ -143,6 +150,32 @@ public class AiChatActivity extends AppCompatActivity
         });
 
         btnSendMessage.setOnClickListener(v -> sendMessage());
+    }
+
+    private void showScopeSelectionDialog() {
+        TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
+        List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
+        int allCount = (allRecipes != null) ? allRecipes.size() : 0;
+
+        String currentRecipeDesc = (currentRecipe != null)
+                ? "現在のレシピ (" + currentRecipe.getName() + " " + currentRecipe.getExercises().size() + "種目)"
+                : "現在のレシピ (未選択)";
+
+        String allRecipesDesc = "すべてのレシピ (全" + allCount + "件のメニューを横断参照)";
+
+        String[] options = new String[]{currentRecipeDesc, allRecipesDesc};
+        int currentSelection = (chatManager.getContextScope() == ContextScope.ALL_RECIPES) ? 1 : 0;
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("AIの参照対象を選択")
+                .setSingleChoiceItems(options, currentSelection, (dialog, which) -> {
+                    ContextScope selectedScope = (which == 1) ? ContextScope.ALL_RECIPES : ContextScope.CURRENT_RECIPE;
+                    chatManager.setContextScope(selectedScope);
+                    updateContextSummary();
+                    dialog.dismiss();
+                })
+                .setNegativeButton("キャンセル", null)
+                .show();
     }
 
     private void sendMessage() {
@@ -168,11 +201,20 @@ public class AiChatActivity extends AppCompatActivity
     }
 
     private void updateContextSummary() {
+        ContextScope scope = chatManager.getContextScope();
         TrainingRecipe current = contextProvider.getCurrentRecipe();
-        if (current != null) {
-            tvActiveContextSummary.setText("参照中: " + current.getName() + " (" + current.getExercises().size() + "種目)");
+        List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
+        int allCount = (allRecipes != null) ? allRecipes.size() : 0;
+
+        if (scope == ContextScope.ALL_RECIPES) {
+            String allText = "参照中: すべてのレシピ (全" + allCount + "件)";
+            tvScopeSelectorText.setText(allText);
+            tvActiveContextSummary.setText("全" + allCount + "件のレシピ参照モード");
         } else {
-            tvActiveContextSummary.setText("全レシピ参照モード");
+            String currentName = (current != null) ? current.getName() + " (" + current.getExercises().size() + "種目)" : "なし";
+            String currentText = "参照中: 現在のレシピ (" + currentName + ")";
+            tvScopeSelectorText.setText(currentText);
+            tvActiveContextSummary.setText("参照中: " + (current != null ? current.getName() : "なし"));
         }
     }
 
@@ -203,6 +245,11 @@ public class AiChatActivity extends AppCompatActivity
             layoutLoadingBar.setVisibility(View.VISIBLE);
             tvLoadingStatus.setText(retryMessage);
         }
+    }
+
+    @Override
+    public void onContextScopeChanged(ContextScope scope) {
+        updateContextSummary();
     }
 
     // --- OnRecipeProposalActionListener Callbacks ---
