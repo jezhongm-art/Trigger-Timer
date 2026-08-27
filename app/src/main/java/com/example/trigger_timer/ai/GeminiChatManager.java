@@ -12,7 +12,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Manages chat session state, complete message history for UI, and coordinates context auto-compression with Gemini 3.7 Flash.
+ * Manages chat session state, complete persistent message history for UI, and coordinates context auto-compression with Gemini 3.7 Flash.
+ * Implements Singleton pattern to ensure a Single Source of Truth across Activity lifecycles.
  */
 public class GeminiChatManager {
     private static final String TAG = "GeminiChatManager";
@@ -24,10 +25,13 @@ public class GeminiChatManager {
         default void onRetryStateChanged(String retryMessage) {}
     }
 
+    private static GeminiChatManager instance;
+
     private final Context appContext;
     private final ApiKeyManager apiKeyManager;
     private final RecipeContextProvider contextProvider;
     private final MemoryManager memoryManager;
+    private final ChatHistoryRepository historyRepository;
     private final GeminiClient geminiClient;
     private final ConversationCompressionManager compressionManager;
 
@@ -35,14 +39,34 @@ public class GeminiChatManager {
     private final List<ChatListener> listeners = new ArrayList<>();
     private boolean isLoading = false;
 
-    public GeminiChatManager(Context context) {
+    private GeminiChatManager(Context context) {
         this.appContext = context.getApplicationContext();
         this.apiKeyManager = ApiKeyManager.getInstance(appContext);
         this.contextProvider = new RecipeContextProvider(appContext);
         this.memoryManager = MemoryManager.getInstance(appContext);
+        this.historyRepository = ChatHistoryRepository.getInstance(appContext);
         this.geminiClient = new GeminiClient();
         this.compressionManager = new ConversationCompressionManager(appContext, geminiClient, memoryManager);
-        initWelcomeMessage();
+
+        loadPersistentHistory();
+    }
+
+    public static synchronized GeminiChatManager getInstance(Context context) {
+        if (instance == null) {
+            instance = new GeminiChatManager(context);
+        }
+        return instance;
+    }
+
+    private synchronized void loadPersistentHistory() {
+        messageHistory.clear();
+        List<ChatMessage> saved = historyRepository.loadHistory();
+        if (saved != null && !saved.isEmpty()) {
+            messageHistory.addAll(saved);
+            Log.d(TAG, "Restored " + messageHistory.size() + " messages from ChatHistoryRepository.");
+        } else {
+            initWelcomeMessage();
+        }
     }
 
     public void addListener(ChatListener listener) {
@@ -55,7 +79,7 @@ public class GeminiChatManager {
         listeners.remove(listener);
     }
 
-    public List<ChatMessage> getMessageHistory() {
+    public synchronized List<ChatMessage> getMessageHistory() {
         return new ArrayList<>(messageHistory);
     }
 
@@ -72,9 +96,9 @@ public class GeminiChatManager {
     }
 
     /**
-     * Initializes default welcome message with current recipe context summary.
+     * Initializes default welcome message with current recipe context summary and persists it.
      */
-    public void initWelcomeMessage() {
+    public synchronized void initWelcomeMessage() {
         if (!messageHistory.isEmpty()) return;
 
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
@@ -90,21 +114,24 @@ public class GeminiChatManager {
 
         ChatMessage welcome = new ChatMessage(ChatMessage.Sender.AI, sb.toString());
         messageHistory.add(welcome);
+        historyRepository.saveHistory(messageHistory);
         notifyMessageAdded(welcome);
     }
 
     /**
-     * Sends a new user message to Gemini 3.7 Flash with auto-compressed context and recipe generation support.
+     * Sends a new user message to Gemini 3.7 Flash with immediate persistence, auto-compressed context, and retry handling.
      */
-    public void sendMessage(String userText) {
+    public synchronized void sendMessage(String userText) {
         if (userText == null || userText.trim().isEmpty() || isLoading) {
             return;
         }
 
         String cleanText = userText.trim();
-        // 1. Full message intact in UI history
+
+        // 1. Immediately persist User Message to Single Source of Truth
         ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
         messageHistory.add(userMessage);
+        historyRepository.saveHistory(messageHistory);
         notifyMessageAdded(userMessage);
 
         String apiKey = apiKeyManager.getApiKey();
@@ -115,6 +142,7 @@ public class GeminiChatManager {
                     true
             );
             messageHistory.add(errMessage);
+            historyRepository.saveHistory(messageHistory);
             notifyMessageAdded(errMessage);
             return;
         }
@@ -126,7 +154,7 @@ public class GeminiChatManager {
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
         List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
 
-        // 3. Check tokens and prepare compressed hierarchical context
+        // 3. Prepare compressed context for API transmission without modifying full persistent messageHistory
         String baseSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                 currentRecipe,
                 allRecipes,
@@ -170,7 +198,11 @@ public class GeminiChatManager {
                                         aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
                                     }
 
-                                    messageHistory.add(aiMessage);
+                                    synchronized (GeminiChatManager.this) {
+                                        messageHistory.add(aiMessage);
+                                        // Immediately persist AI response
+                                        historyRepository.saveHistory(messageHistory);
+                                    }
                                     notifyMessageAdded(aiMessage);
                                 }
 
@@ -179,7 +211,10 @@ public class GeminiChatManager {
                                     setLoading(false);
                                     notifyRetryState(null);
                                     ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
-                                    messageHistory.add(errMessage);
+                                    synchronized (GeminiChatManager.this) {
+                                        messageHistory.add(errMessage);
+                                        historyRepository.saveHistory(messageHistory);
+                                    }
                                     notifyMessageAdded(errMessage);
                                 }
 
@@ -194,20 +229,23 @@ public class GeminiChatManager {
         );
     }
 
-    public void addSystemNotification(String text) {
+    public synchronized void addSystemNotification(String text) {
         ChatMessage sysMsg = new ChatMessage(ChatMessage.Sender.SYSTEM, text);
         messageHistory.add(sysMsg);
+        historyRepository.saveHistory(messageHistory);
         notifyMessageAdded(sysMsg);
     }
 
-    public void notifyMessageUpdated(ChatMessage message) {
+    public synchronized void notifyMessageUpdated(ChatMessage message) {
+        historyRepository.saveHistory(messageHistory);
         for (ChatListener l : listeners) {
             l.onMessageUpdated(message);
         }
     }
 
-    public void clearHistory() {
+    public synchronized void clearHistory() {
         messageHistory.clear();
+        historyRepository.clearHistory();
         memoryManager.clearMemory();
         initWelcomeMessage();
     }

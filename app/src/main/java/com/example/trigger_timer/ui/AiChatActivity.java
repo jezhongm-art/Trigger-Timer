@@ -63,7 +63,8 @@ public class AiChatActivity extends AppCompatActivity
             return insets;
         });
 
-        chatManager = new GeminiChatManager(this);
+        // Initialize Managers (Singleton ensures Single Source of Truth)
+        chatManager = GeminiChatManager.getInstance(this);
         contextProvider = new RecipeContextProvider(this);
         recipeManager = RecipeManager.getInstance(this);
 
@@ -77,13 +78,23 @@ public class AiChatActivity extends AppCompatActivity
     @Override
     protected void onResume() {
         super.onResume();
+        chatManager.addListener(this);
+
+        // Always sync with the latest complete persistent history
+        if (chatAdapter != null && chatManager != null) {
+            chatAdapter.setMessages(chatManager.getMessageHistory());
+            if (chatAdapter.getItemCount() > 0) {
+                rvChatMessages.scrollToPosition(chatAdapter.getItemCount() - 1);
+            }
+        }
+
         updateApiKeyBanner();
         updateContextSummary();
     }
 
     @Override
-    protected void onDestroy() {
-        super.onDestroy();
+    protected void onPause() {
+        super.onPause();
         if (chatManager != null) {
             chatManager.removeListener(this);
         }
@@ -111,7 +122,6 @@ public class AiChatActivity extends AppCompatActivity
         rvChatMessages.setAdapter(chatAdapter);
 
         chatAdapter.setMessages(chatManager.getMessageHistory());
-        chatManager.addListener(this);
     }
 
     private void setupListeners() {
@@ -230,7 +240,7 @@ public class AiChatActivity extends AppCompatActivity
     private void executeSaveRecipe(ChatMessage message, TrainingRecipe recipe) {
         recipeManager.saveRecipe(recipe);
         message.setRecipeAdded(true);
-        chatAdapter.updateMessage(message);
+        chatManager.notifyMessageUpdated(message);
 
         chatManager.addSystemNotification("「" + recipe.getName() + "」をトレーニングレシピに追加しました。");
         Toast.makeText(this, "レシピを追加しました", Toast.LENGTH_SHORT).show();
@@ -241,6 +251,6 @@ public class AiChatActivity extends AppCompatActivity
     @Override
     public void onCancelRecipe(ChatMessage message, TrainingRecipe recipe) {
         message.setRecipeCancelled(true);
-        chatAdapter.updateMessage(message);
+        chatManager.notifyMessageUpdated(message);
     }
 }
