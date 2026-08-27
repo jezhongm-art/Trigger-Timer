@@ -170,6 +170,7 @@
             android:indeterminateTint="@color/accent_cyan" />
 
         <TextView
+            android:id="@+id/tvLoadingStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="AIがレシピを確認して回答を作成中..."

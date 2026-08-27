@@ -9,15 +9,16 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Builds structured hierarchical prompt context combining:
- * 1. System instruction (anti-hallucination & role rules)
- * 2. Current live training recipe data (placed upfront for implicit context caching)
- * 3. Long-term memory & compressed summary (ConversationMemory)
+ * Builds structured hierarchical prompt context for Gemini 3.7 Flash:
+ * 1. Role & Anti-hallucination rules
+ * 2. Structured Output JSON schema instruction for chat vs. recipe creation
+ * 3. Current live training recipe data (placed upfront for implicit context caching)
+ * 4. Long-term memory & compressed summary
  */
 public class GeminiPromptBuilder {
 
     /**
-     * Builds the complete system instruction with recipe context and long-term memory.
+     * Builds the complete system instruction with recipe context, long-term memory, and structured output rules.
      */
     public static String buildSystemInstruction(TrainingRecipe currentRecipe,
                                                List<TrainingRecipe> allRecipes,
@@ -26,7 +27,7 @@ public class GeminiPromptBuilder {
 
         // 1. Core Role & System Instructions
         sb.append("あなたはAndroidトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIアシスタントです。\n");
-        sb.append("ユーザーがアプリに保存したトレーニングレシピの構造（種目名、セット数、各セット後のインターバル秒数）を正確に理解し、それに基づいて回答してください。\n\n");
+        sb.append("ユーザーがアプリに保存したトレーニングレシピの構造（種目名、セット数、各セット後のインターバル秒数）を正確に理解し、それに基づいて回答や新規レシピ提案を行ってください。\n\n");
 
         sb.append("【厳格な回答ルール】\n");
         sb.append("1. ユーザーの登録レシピデータに存在する情報（レシピ名、種目名、種目数、セット数、各セット後のインターバル時間）について質問された場合は、登録データに忠実に正確に答えてください。\n");
@@ -34,7 +35,35 @@ public class GeminiPromptBuilder {
         sb.append("3. 一般的なトレーニング理論やアドバイスを述べる場合は、ユーザーの登録データと混同しないよう「一般的には〜」と明確に区別して説明してください。\n");
         sb.append("4. 日本語で、丁寧かつ簡潔で分かりやすい言葉遣いで回答してください。絵文字は使用しないでください。\n\n");
 
-        // 2. Current Recipe Data (Placed upfront for prompt caching optimization)
+        // 2. Structured Output Instructions (Chat vs Recipe Creation)
+        sb.append("【出力形式（Structured JSON Schema）】\n");
+        sb.append("すべての回答は必ず以下のJSON形式（Markdownのコードブロックなし、プレーンなJSON）のみを出力してください。\n\n");
+        sb.append("A. 通常の会話・質問・アドバイスの場合:\n");
+        sb.append("{\n");
+        sb.append("  \"action\": \"chat\",\n");
+        sb.append("  \"message\": \"ユーザーへの丁寧な回答文（絵文字なし）\"\n");
+        sb.append("}\n\n");
+        sb.append("B. ユーザーから「メニューを作って」「レシピを作成して」「懸垂とスクワットのルーティンを提案して」等、レシピの作成・提案を依頼された場合:\n");
+        sb.append("{\n");
+        sb.append("  \"action\": \"create_recipe\",\n");
+        sb.append("  \"message\": \"作成したレシピの概要やポイントの案内文\",\n");
+        sb.append("  \"recipe\": {\n");
+        sb.append("    \"name\": \"レシピ名（例: 背中強化トレーニング）\",\n");
+        sb.append("    \"description\": \"説明文（例: 懸垂とダンベルロウを中心とした構成）\",\n");
+        sb.append("    \"exercises\": [\n");
+        sb.append("      {\n");
+        sb.append("        \"name\": \"種目名（例: 懸垂）\",\n");
+        sb.append("        \"sets\": [\n");
+        sb.append("          { \"setNumber\": 1, \"intervalAfterSeconds\": 120 },\n");
+        sb.append("          { \"setNumber\": 2, \"intervalAfterSeconds\": 120 },\n");
+        sb.append("          { \"setNumber\": 3, \"intervalAfterSeconds\": 150 }\n");
+        sb.append("        ]\n");
+        sb.append("      }\n");
+        sb.append("    ]\n");
+        sb.append("  }\n");
+        sb.append("}\n\n");
+
+        // 3. Current Recipe Data (Placed upfront for prompt caching optimization)
         sb.append("【ユーザーが登録している最新トレーニングレシピデータ】\n");
         if (currentRecipe != null) {
             sb.append("■ 現在選択中のレシピ:\n");
@@ -52,7 +81,7 @@ public class GeminiPromptBuilder {
             sb.append("※ 現在、アプリ内に登録されているレシピはありません。\n");
         }
 
-        // 3. Long-term Memory & Compressed History
+        // 4. Long-term Memory & Compressed History
         if (longTermMemory != null && !longTermMemory.isEmpty()) {
             sb.append("\n").append(longTermMemory.toPromptContextText()).append("\n");
         }

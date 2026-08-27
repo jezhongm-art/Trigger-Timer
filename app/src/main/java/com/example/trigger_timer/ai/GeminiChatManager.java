@@ -12,14 +12,16 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Manages chat session state, complete message history for UI, and coordinates context auto-compression.
+ * Manages chat session state, complete message history for UI, and coordinates context auto-compression with Gemini 3.7 Flash.
  */
 public class GeminiChatManager {
     private static final String TAG = "GeminiChatManager";
 
     public interface ChatListener {
         void onMessageAdded(ChatMessage message);
+        void onMessageUpdated(ChatMessage message);
         void onLoadingStateChanged(boolean isLoading);
+        default void onRetryStateChanged(String retryMessage) {}
     }
 
     private final Context appContext;
@@ -77,14 +79,14 @@ public class GeminiChatManager {
 
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
         StringBuilder sb = new StringBuilder();
-        sb.append("こんにちは！Trigger TimerのAIアシスタントです。\n\n");
+        sb.append("こんにちは！Trigger TimerのAIアシスタントです（Gemini 3.7 Flash連携）。\n\n");
         if (currentRecipe != null) {
             sb.append("現在「").append(currentRecipe.getName()).append("」のレシピ情報（")
                     .append(currentRecipe.getExercises().size()).append("種目）を把握しています。\n\n");
         } else {
             sb.append("保存されているトレーニングレシピの内容を把握して質問にお答えします。\n\n");
         }
-        sb.append("「今日のメニューを教えて」「懸垂のセット間休憩は何分？」「一番インターバルが長い種目は？」など、何でもお気軽に相談してください。");
+        sb.append("「今日のメニューを教えて」等の質問はもちろん、「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することもできます。");
 
         ChatMessage welcome = new ChatMessage(ChatMessage.Sender.AI, sb.toString());
         messageHistory.add(welcome);
@@ -92,7 +94,7 @@ public class GeminiChatManager {
     }
 
     /**
-     * Sends a new user message to Gemini with auto-compressed hierarchical context.
+     * Sends a new user message to Gemini 3.7 Flash with auto-compressed context and recipe generation support.
      */
     public void sendMessage(String userText) {
         if (userText == null || userText.trim().isEmpty() || isLoading) {
@@ -100,7 +102,7 @@ public class GeminiChatManager {
         }
 
         String cleanText = userText.trim();
-        // 1. UI history keeps full message intact
+        // 1. Full message intact in UI history
         ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
         messageHistory.add(userMessage);
         notifyMessageAdded(userMessage);
@@ -118,6 +120,7 @@ public class GeminiChatManager {
         }
 
         setLoading(true);
+        notifyRetryState(null);
 
         // 2. Fetch fresh live recipe data from app
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
@@ -136,7 +139,6 @@ public class GeminiChatManager {
                 Collections.unmodifiableList(messageHistory),
                 cleanText,
                 (finalRecentMessages, activeMemory) -> {
-                    // Rebuild prompt with finalized memory
                     String finalSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                             currentRecipe,
                             allRecipes,
@@ -152,7 +154,22 @@ public class GeminiChatManager {
                                 @Override
                                 public void onSuccess(String responseText) {
                                     setLoading(false);
-                                    ChatMessage aiMessage = new ChatMessage(ChatMessage.Sender.AI, responseText);
+                                    notifyRetryState(null);
+
+                                    // Parse structured output for chat vs recipe creation
+                                    GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
+
+                                    ChatMessage aiMessage;
+                                    if (parsed.hasProposedRecipe()) {
+                                        aiMessage = new ChatMessage(
+                                                ChatMessage.Sender.AI,
+                                                parsed.getMessageText().isEmpty() ? "新しいトレーニングレシピを生成しました。" : parsed.getMessageText(),
+                                                parsed.getProposedRecipe()
+                                        );
+                                    } else {
+                                        aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
+                                    }
+
                                     messageHistory.add(aiMessage);
                                     notifyMessageAdded(aiMessage);
                                 }
@@ -160,14 +177,33 @@ public class GeminiChatManager {
                                 @Override
                                 public void onError(String errorMessage) {
                                     setLoading(false);
+                                    notifyRetryState(null);
                                     ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
                                     messageHistory.add(errMessage);
                                     notifyMessageAdded(errMessage);
+                                }
+
+                                @Override
+                                public void onRetry(int attempt, int maxRetries, long delayMs) {
+                                    String retryMsg = "Geminiへの接続が一時的に混雑しています。再接続しています... (試行 " + attempt + "/" + maxRetries + ")";
+                                    notifyRetryState(retryMsg);
                                 }
                             }
                     );
                 }
         );
+    }
+
+    public void addSystemNotification(String text) {
+        ChatMessage sysMsg = new ChatMessage(ChatMessage.Sender.SYSTEM, text);
+        messageHistory.add(sysMsg);
+        notifyMessageAdded(sysMsg);
+    }
+
+    public void notifyMessageUpdated(ChatMessage message) {
+        for (ChatListener l : listeners) {
+            l.onMessageUpdated(message);
+        }
     }
 
     public void clearHistory() {
@@ -186,6 +222,12 @@ public class GeminiChatManager {
     private void notifyMessageAdded(ChatMessage message) {
         for (ChatListener l : listeners) {
             l.onMessageAdded(message);
+        }
+    }
+
+    private void notifyRetryState(String message) {
+        for (ChatListener l : listeners) {
+            l.onRetryStateChanged(message);
         }
     }
 }
