@@ -14,6 +14,7 @@ import java.util.List;
 
 /**
  * Parses Gemini structured response into either standard chat message or AI-generated TrainingRecipe.
+ * Implements robust JSON extraction fallback to handle markdown blocks, code fences, or surrounding text.
  */
 public class GeminiResponseParser {
     private static final String TAG = "GeminiResponseParser";
@@ -74,8 +75,31 @@ public class GeminiResponseParser {
         }
         cleanText = cleanText.trim();
 
+        // 1. Direct JSON parse attempt
+        ParsedResponse directResult = tryParseJson(cleanText, rawText);
+        if (directResult != null) {
+            return directResult;
+        }
+
+        // 2. Fallback: Extract innermost or outer '{' ... '}' if surrounding text exists
+        int firstBrace = cleanText.indexOf('{');
+        int lastBrace = cleanText.lastIndexOf('}');
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+            String extractedJson = cleanText.substring(firstBrace, lastBrace + 1);
+            ParsedResponse fallbackResult = tryParseJson(extractedJson, rawText);
+            if (fallbackResult != null) {
+                return fallbackResult;
+            }
+        }
+
+        // 3. Fallback to normal text chat response
+        Log.d(TAG, "Response is plain text or fallback chat format.");
+        return new ParsedResponse(ParsedResponse.ACTION_CHAT, rawText.trim(), null, null);
+    }
+
+    private static ParsedResponse tryParseJson(String jsonCandidate, String fallbackRawText) {
         try {
-            JSONObject root = new JSONObject(cleanText);
+            JSONObject root = new JSONObject(jsonCandidate);
             String action = root.optString("action", ParsedResponse.ACTION_CHAT);
             String message = root.optString("message", "");
 
@@ -91,12 +115,10 @@ public class GeminiResponseParser {
                     return new ParsedResponse(action, message, null, valResult.getErrorMessage());
                 }
             } else {
-                return new ParsedResponse(ParsedResponse.ACTION_CHAT, message.isEmpty() ? rawText.trim() : message, null, null);
+                return new ParsedResponse(ParsedResponse.ACTION_CHAT, message.isEmpty() ? fallbackRawText.trim() : message, null, null);
             }
         } catch (Exception e) {
-            // Not a structured JSON response or format mismatch, treat entire text as normal chat response
-            Log.d(TAG, "Response is plain text or fallback: " + e.getMessage());
-            return new ParsedResponse(ParsedResponse.ACTION_CHAT, rawText.trim(), null, null);
+            return null; // Not valid JSON
         }
     }
 

@@ -166,7 +166,10 @@ public class GeminiChatManager {
 
         String cleanText = userText.trim();
 
-        // 1. Immediately persist User Message to Single Source of Truth
+        // 1. Capture snapshot of past conversation history BEFORE adding current user message
+        List<ChatMessage> pastHistory = new ArrayList<>(messageHistory);
+
+        // 2. Immediately persist User Message to Single Source of Truth for UI
         ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
         messageHistory.add(userMessage);
         historyRepository.saveHistory(messageHistory);
@@ -188,12 +191,12 @@ public class GeminiChatManager {
         setLoading(true);
         notifyRetryState(null);
 
-        // 2. Fetch fresh live recipe data from app
+        // 3. Fetch fresh live recipe data from app
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
         List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
         ContextScope activeScope = this.contextScope;
 
-        // 3. Prepare compressed context for API transmission without modifying full persistent messageHistory
+        // 4. Prepare compressed context for API transmission using pastHistory (excluding current user turn)
         String baseSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                 activeScope,
                 currentRecipe,
@@ -204,9 +207,9 @@ public class GeminiChatManager {
         compressionManager.prepareContextForSending(
                 apiKey,
                 baseSystemInstruction,
-                Collections.unmodifiableList(messageHistory),
+                Collections.unmodifiableList(pastHistory),
                 cleanText,
-                (finalRecentMessages, activeMemory) -> {
+                (finalRecentPastMessages, activeMemory) -> {
                     String finalSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                             activeScope,
                             currentRecipe,
@@ -217,7 +220,7 @@ public class GeminiChatManager {
                     geminiClient.generateChatContent(
                             apiKey,
                             finalSystemInstruction,
-                            finalRecentMessages,
+                            finalRecentPastMessages,
                             cleanText,
                             new GeminiClient.GeminiCallback() {
                                 @Override

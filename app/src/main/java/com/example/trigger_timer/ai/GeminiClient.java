@@ -16,6 +16,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -23,6 +24,7 @@ import java.util.concurrent.Executors;
 /**
  * Async client for Google Gemini API, fixed to model `gemini-3.7-flash`.
  * Implements exponential backoff with jitter retry on HTTP 503 (UNAVAILABLE) and transient 5xx/408 errors.
+ * Guarantees strictly valid alternating contents roles for Gemini multiturn API.
  */
 public class GeminiClient {
     private static final String TAG = "GeminiClient";
@@ -99,7 +101,8 @@ public class GeminiClient {
                         mainHandler.post(() -> callback.onSuccess(totalTokens));
                     }
                 } else {
-                    Log.w(TAG, "countTokens failed with HTTP " + responseCode);
+                    String errBody = readStream(conn.getErrorStream());
+                    Log.w(TAG, "countTokens failed with HTTP " + responseCode + ": " + errBody);
                     if (callback != null) {
                         mainHandler.post(() -> callback.onError("Token count HTTP error: " + responseCode));
                     }
@@ -236,7 +239,7 @@ public class GeminiClient {
                 }
             } catch (Exception e) {
                 Log.e(TAG, "Gemini generateChatContent error", e);
-                postError(callback, "ネットワークエラーが発生しました。インターネット接続を確認してください。");
+                postError(callback, "リクエスト作成エラーが発生しました: " + e.getMessage());
             }
         });
     }
@@ -296,7 +299,7 @@ public class GeminiClient {
                 Log.e(TAG, "Gemini API error (HTTP " + responseCode + "): " + errBody);
 
                 if (responseCode == 400 || responseCode == 403) {
-                    postError(callback, "APIキーが無効、またはリクエスト形式が不正です。設定からAPIキーを確認してください。");
+                    postError(callback, "APIリクエスト形式が不正、またはAPIキーが無効です。");
                 } else if (responseCode == 429) {
                     postError(callback, "APIの利用制限（レートリミット）に達しました。しばらく待ってから再度お試しください。");
                 } else if (responseCode == 503) {
@@ -329,47 +332,86 @@ public class GeminiClient {
         return null;
     }
 
+    /**
+     * Builds request JSON ensuring strict Gemini multi-turn role alternation rules.
+     * Excludes SYSTEM / Error messages and guarantees no consecutive duplicate roles.
+     */
     private JSONObject buildGenerateRequestBody(String systemInstruction,
                                                 List<ChatMessage> conversationHistory,
                                                 String newUserMessage) throws Exception {
         JSONObject rootJson = new JSONObject();
 
-        if (systemInstruction != null && !systemInstruction.isEmpty()) {
+        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
             JSONObject sysInstObj = new JSONObject();
             JSONArray sysParts = new JSONArray();
             JSONObject sysTextPart = new JSONObject();
-            sysTextPart.put("text", systemInstruction);
+            sysTextPart.put("text", systemInstruction.trim());
             sysParts.put(sysTextPart);
             sysInstObj.put("parts", sysParts);
             rootJson.put("system_instruction", sysInstObj);
         }
 
         JSONArray contentsArray = new JSONArray();
+        String lastRole = null;
+
+        // 1. Add valid historical turns (filter out SYSTEM and Error messages)
         if (conversationHistory != null) {
             for (int i = 0; i < conversationHistory.size(); i++) {
                 ChatMessage msg = conversationHistory.get(i);
-                if (msg.isError()) continue;
+                if (msg == null || msg.isError() || msg.getSender() == ChatMessage.Sender.SYSTEM) {
+                    continue;
+                }
+
+                String text = msg.getText() != null ? msg.getText().trim() : "";
+                if (text.isEmpty()) continue;
+
+                String role = (msg.getSender() == ChatMessage.Sender.USER) ? "user" : "model";
+
+                // Prevent consecutive identical roles
+                if (role.equals(lastRole)) {
+                    Log.d(TAG, "Skipping consecutive identical role: " + role);
+                    continue;
+                }
 
                 JSONObject msgObj = new JSONObject();
-                msgObj.put("role", msg.getSender() == ChatMessage.Sender.USER ? "user" : "model");
+                msgObj.put("role", role);
                 JSONArray parts = new JSONArray();
                 JSONObject textPart = new JSONObject();
-                textPart.put("text", msg.getText());
+                textPart.put("text", text);
                 parts.put(textPart);
                 msgObj.put("parts", parts);
+
                 contentsArray.put(msgObj);
+                lastRole = role;
             }
         }
 
+        // 2. Add current user message only if not already appended
         if (newUserMessage != null && !newUserMessage.trim().isEmpty()) {
-            JSONObject currentMsgObj = new JSONObject();
-            currentMsgObj.put("role", "user");
-            JSONArray currentParts = new JSONArray();
-            JSONObject currentTextPart = new JSONObject();
-            currentTextPart.put("text", newUserMessage);
-            currentParts.put(currentTextPart);
-            currentMsgObj.put("parts", currentParts);
-            contentsArray.put(currentMsgObj);
+            String trimmedNewMsg = newUserMessage.trim();
+            // If last added was user, don't duplicate; otherwise append as user turn
+            if (!"user".equals(lastRole)) {
+                JSONObject currentMsgObj = new JSONObject();
+                currentMsgObj.put("role", "user");
+                JSONArray currentParts = new JSONArray();
+                JSONObject currentTextPart = new JSONObject();
+                currentTextPart.put("text", trimmedNewMsg);
+                currentParts.put(currentTextPart);
+                currentMsgObj.put("parts", currentParts);
+                contentsArray.put(currentMsgObj);
+            }
+        }
+
+        // If contents is completely empty (e.g. initial greeting call), add a minimal user prompt
+        if (contentsArray.length() == 0) {
+            JSONObject defaultMsg = new JSONObject();
+            defaultMsg.put("role", "user");
+            JSONArray parts = new JSONArray();
+            JSONObject textPart = new JSONObject();
+            textPart.put("text", "こんにちは");
+            parts.put(textPart);
+            defaultMsg.put("parts", parts);
+            contentsArray.put(defaultMsg);
         }
 
         rootJson.put("contents", contentsArray);

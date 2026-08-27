@@ -70,11 +70,17 @@ public class GeminiPromptBuilder {
         if (scope == ContextScope.ALL_RECIPES) {
             sb.append("※ 現在は「全レシピ参照モード」です。保存されているすべてのレシピを参照し、複数レシピの比較や横断的な質問（例: セット数の比較、インターバルの比較、部位ごとの構成の違い）にも正確に回答してください。\n\n");
             if (allRecipes != null && !allRecipes.isEmpty()) {
-                sb.append("■ 登録されている全レシピ一覧 (計 ").append(allRecipes.size()).append(" 件):\n");
+                int validCount = 0;
                 for (int i = 0; i < allRecipes.size(); i++) {
                     TrainingRecipe r = allRecipes.get(i);
-                    sb.append("--- [レシピ ").append(i + 1).append(": ").append(r.getName()).append("] ---\n");
+                    if (r == null) continue;
+                    validCount++;
+                    String rName = (r.getName() != null && !r.getName().trim().isEmpty()) ? r.getName() : "レシピ " + validCount;
+                    sb.append("--- [レシピ ").append(validCount).append(": ").append(rName).append("] ---\n");
                     sb.append(formatSingleRecipe(r)).append("\n");
+                }
+                if (validCount == 0) {
+                    sb.append("※ 現在、アプリ内に有効なレシピはありません。\n");
                 }
             } else {
                 sb.append("※ 現在、アプリ内に登録されているレシピはありません。\n");
@@ -101,7 +107,8 @@ public class GeminiPromptBuilder {
     private static String formatSingleRecipe(TrainingRecipe recipe) {
         if (recipe == null) return "(なし)";
         StringBuilder sb = new StringBuilder();
-        sb.append("レシピ名: ").append(recipe.getName()).append("\n");
+        String name = (recipe.getName() != null && !recipe.getName().trim().isEmpty()) ? recipe.getName() : "名称未設定";
+        sb.append("レシピ名: ").append(name).append("\n");
         if (recipe.getDescription() != null && !recipe.getDescription().trim().isEmpty()) {
             sb.append("説明: ").append(recipe.getDescription()).append("\n");
         }
@@ -113,15 +120,20 @@ public class GeminiPromptBuilder {
         }
 
         sb.append("種目数: ").append(exercises.size()).append(" 種目 / 合計 ").append(recipe.getTotalSets()).append(" セット\n");
+        int validExIndex = 0;
         for (int i = 0; i < exercises.size(); i++) {
             Exercise ex = exercises.get(i);
-            sb.append("  種目 ").append(i + 1).append(": ").append(ex.getName())
+            if (ex == null) continue;
+            validExIndex++;
+            String exName = (ex.getName() != null && !ex.getName().trim().isEmpty()) ? ex.getName() : "種目 " + validExIndex;
+            sb.append("  種目 ").append(validExIndex).append(": ").append(exName)
                     .append(" (").append(ex.getSetCount()).append(" セット)\n");
 
             List<ExerciseSetConfig> setConfigs = ex.getSets();
             if (setConfigs != null && !setConfigs.isEmpty()) {
                 for (int s = 0; s < setConfigs.size(); s++) {
                     ExerciseSetConfig sc = setConfigs.get(s);
+                    if (sc == null) continue;
                     int secs = sc.getIntervalAfterSeconds();
                     String timeStr = formatMinutesSeconds(secs);
                     sb.append("    - SET ").append(sc.getSetNumber())
@@ -137,6 +149,7 @@ public class GeminiPromptBuilder {
     }
 
     private static String formatMinutesSeconds(int totalSeconds) {
+        if (totalSeconds < 0) totalSeconds = 0;
         int m = totalSeconds / 60;
         int s = totalSeconds % 60;
         return String.format(Locale.getDefault(), "%02d:%02d", m, s);
