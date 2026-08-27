@@ -1,4 +1,4 @@
-kpackage com.example.trigger_timer.ui.adapter;
+package com.example.trigger_timer.ui.adapter;
 
 import android.content.Context;
 import android.view.LayoutInflater;

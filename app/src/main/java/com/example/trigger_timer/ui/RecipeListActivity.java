@@ -32,6 +32,7 @@ public class RecipeListActivity extends AppCompatActivity implements RecipeListA
     private RecyclerView rvRecipes;
     private ExtendedFloatingActionButton fabCreateRecipe;
     private ImageView btnBack;
+    private ImageView btnOpenAiChat;
     private ImageView btnAddRecipeHeader;
 
     private RecipeManager recipeManager;
@@ -66,6 +67,7 @@ public class RecipeListActivity extends AppCompatActivity implements RecipeListA
         rvRecipes = findViewById(R.id.rvRecipes);
         fabCreateRecipe = findViewById(R.id.fabCreateRecipe);
         btnBack = findViewById(R.id.btnBack);
+        btnOpenAiChat = findViewById(R.id.btnOpenAiChat);
         btnAddRecipeHeader = findViewById(R.id.btnAddRecipeHeader);
     }
 
@@ -127,6 +129,10 @@ public class RecipeListActivity extends AppCompatActivity implements RecipeListA
 
     private void setupListeners() {
         btnBack.setOnClickListener(v -> finish());
+        btnOpenAiChat.setOnClickListener(v -> {
+            Intent intent = new Intent(this, AiChatActivity.class);
+            startActivity(intent);
+        });
         btnAddRecipeHeader.setOnClickListener(v -> openCreateRecipe());
         fabCreateRecipe.setOnClickListener(v -> openCreateRecipe());
     }

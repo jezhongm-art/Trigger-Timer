@@ -69,6 +69,18 @@
                     android:layout_centerVertical="true"
                     android:orientation="horizontal">
 
+                    <!-- AI Training Assistant Button -->
+                    <ImageView
+                        android:id="@+id/btnOpenAiChat"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
+                        android:layout_marginEnd="2dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Training AI"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_auto_awesome"
+                        app:tint="@color/accent_purple" />
+
                     <!-- Training Recipe Menu Button -->
                     <ImageView
                         android:id="@+id/btnOpenRecipes"

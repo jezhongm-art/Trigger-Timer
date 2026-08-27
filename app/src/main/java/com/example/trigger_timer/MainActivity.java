@@ -51,8 +51,9 @@ public class MainActivity extends AppCompatActivity implements
 
     private static final String TAG = "MainActivity";
 
-    // UI Elements - Top & Common
+    // UI Elements - Header Views
     private ImageView btnOpenRecipes;
+    private ImageView btnOpenAiChat;
     private ImageView btnSettings;
     private CardView cardRecipeBanner;
 
@@ -152,6 +153,7 @@ public class MainActivity extends AppCompatActivity implements
 
     private void initViews() {
         btnOpenRecipes = findViewById(R.id.btnOpenRecipes);
+        btnOpenAiChat = findViewById(R.id.btnOpenAiChat);
         btnSettings = findViewById(R.id.btnSettings);
         cardRecipeBanner = findViewById(R.id.cardRecipeBanner);
 
@@ -193,6 +195,7 @@ public class MainActivity extends AppCompatActivity implements
 
     private void setupListeners() {
         btnOpenRecipes.setOnClickListener(v -> openRecipeListActivity());
+        btnOpenAiChat.setOnClickListener(v -> openAiChatActivity());
         cardRecipeBanner.setOnClickListener(v -> openRecipeListActivity());
 
         btnExitRecipe.setOnClickListener(v -> {
@@ -414,6 +417,11 @@ public class MainActivity extends AppCompatActivity implements
                 .show();
     }
 
+    private void openAiChatActivity() {
+        Intent intent = new Intent(this, com.example.trigger_timer.ui.AiChatActivity.class);
+        startActivity(intent);
+    }
+
     private void applyNewDuration(int seconds) {
         timerManager.setDuration(seconds);
         tvDurationSelected.setText(seconds + "秒");
@@ -423,6 +431,7 @@ public class MainActivity extends AppCompatActivity implements
 
     private void showSettingsDialog() {
         String[] items = {
+                "Gemini AI 設定 (APIキー)",
                 "バイブレーション通知: " + (settingsManager.isVibrationEnabled() ? "ON" : "OFF"),
                 "サウンド通知: " + (settingsManager.isSoundEnabled() ? "ON" : "OFF"),
                 "タイマーリセット"
@@ -432,14 +441,16 @@ public class MainActivity extends AppCompatActivity implements
                 .setTitle("設定")
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) {
+                        new com.example.trigger_timer.ui.dialog.GeminiSettingsDialog(this, null).show();
+                    } else if (which == 1) {
                         boolean newVal = !settingsManager.isVibrationEnabled();
                         settingsManager.setVibrationEnabled(newVal);
                         Toast.makeText(this, "バイブレーション: " + (newVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
-                    } else if (which == 1) {
+                    } else if (which == 2) {
                         boolean newVal = !settingsManager.isSoundEnabled();
                         settingsManager.setSoundEnabled(newVal);
                         Toast.makeText(this, "サウンド: " + (newVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
-                    } else if (which == 2) {
+                    } else if (which == 3) {
                         timerManager.reset();
                         syncTimerAndRecipeUI();
                         Toast.makeText(this, "タイマーをリセットしました", Toast.LENGTH_SHORT).show();
