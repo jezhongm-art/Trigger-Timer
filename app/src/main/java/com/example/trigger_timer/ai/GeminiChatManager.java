@@ -1,7 +1,9 @@
 package com.example.trigger_timer.ai;
 
 import android.content.Context;
+import android.util.Log;
 
+import com.example.trigger_timer.ai.model.ConversationMemory;
 import com.example.trigger_timer.manager.ApiKeyManager;
 import com.example.trigger_timer.model.TrainingRecipe;
 
@@ -10,9 +12,10 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Manages chat session state, message history, and coordinates context building with GeminiClient.
+ * Manages chat session state, complete message history for UI, and coordinates context auto-compression.
  */
 public class GeminiChatManager {
+    private static final String TAG = "GeminiChatManager";
 
     public interface ChatListener {
         void onMessageAdded(ChatMessage message);
@@ -22,7 +25,10 @@ public class GeminiChatManager {
     private final Context appContext;
     private final ApiKeyManager apiKeyManager;
     private final RecipeContextProvider contextProvider;
+    private final MemoryManager memoryManager;
     private final GeminiClient geminiClient;
+    private final ConversationCompressionManager compressionManager;
+
     private final List<ChatMessage> messageHistory = new ArrayList<>();
     private final List<ChatListener> listeners = new ArrayList<>();
     private boolean isLoading = false;
@@ -31,7 +37,9 @@ public class GeminiChatManager {
         this.appContext = context.getApplicationContext();
         this.apiKeyManager = ApiKeyManager.getInstance(appContext);
         this.contextProvider = new RecipeContextProvider(appContext);
+        this.memoryManager = MemoryManager.getInstance(appContext);
         this.geminiClient = new GeminiClient();
+        this.compressionManager = new ConversationCompressionManager(appContext, geminiClient, memoryManager);
         initWelcomeMessage();
     }
 
@@ -57,6 +65,10 @@ public class GeminiChatManager {
         return apiKeyManager.hasApiKey();
     }
 
+    public ConversationCompressionManager getCompressionManager() {
+        return compressionManager;
+    }
+
     /**
      * Initializes default welcome message with current recipe context summary.
      */
@@ -80,7 +92,7 @@ public class GeminiChatManager {
     }
 
     /**
-     * Sends a new user message to Gemini with updated recipe context.
+     * Sends a new user message to Gemini with auto-compressed hierarchical context.
      */
     public void sendMessage(String userText) {
         if (userText == null || userText.trim().isEmpty() || isLoading) {
@@ -88,6 +100,7 @@ public class GeminiChatManager {
         }
 
         String cleanText = userText.trim();
+        // 1. UI history keeps full message intact
         ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
         messageHistory.add(userMessage);
         notifyMessageAdded(userMessage);
@@ -106,38 +119,60 @@ public class GeminiChatManager {
 
         setLoading(true);
 
-        // Always build fresh context from RecipeManager
+        // 2. Fetch fresh live recipe data from app
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
         List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
-        String systemInstruction = GeminiPromptBuilder.buildSystemInstruction(currentRecipe, allRecipes);
 
-        geminiClient.generateChatContent(
+        // 3. Check tokens and prepare compressed hierarchical context
+        String baseSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
+                currentRecipe,
+                allRecipes,
+                memoryManager.getMemory()
+        );
+
+        compressionManager.prepareContextForSending(
                 apiKey,
-                systemInstruction,
+                baseSystemInstruction,
                 Collections.unmodifiableList(messageHistory),
                 cleanText,
-                new GeminiClient.GeminiCallback() {
-                    @Override
-                    public void onSuccess(String responseText) {
-                        setLoading(false);
-                        ChatMessage aiMessage = new ChatMessage(ChatMessage.Sender.AI, responseText);
-                        messageHistory.add(aiMessage);
-                        notifyMessageAdded(aiMessage);
-                    }
+                (finalRecentMessages, activeMemory) -> {
+                    // Rebuild prompt with finalized memory
+                    String finalSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
+                            currentRecipe,
+                            allRecipes,
+                            activeMemory
+                    );
 
-                    @Override
-                    public void onError(String errorMessage) {
-                        setLoading(false);
-                        ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
-                        messageHistory.add(errMessage);
-                        notifyMessageAdded(errMessage);
-                    }
+                    geminiClient.generateChatContent(
+                            apiKey,
+                            finalSystemInstruction,
+                            finalRecentMessages,
+                            cleanText,
+                            new GeminiClient.GeminiCallback() {
+                                @Override
+                                public void onSuccess(String responseText) {
+                                    setLoading(false);
+                                    ChatMessage aiMessage = new ChatMessage(ChatMessage.Sender.AI, responseText);
+                                    messageHistory.add(aiMessage);
+                                    notifyMessageAdded(aiMessage);
+                                }
+
+                                @Override
+                                public void onError(String errorMessage) {
+                                    setLoading(false);
+                                    ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
+                                    messageHistory.add(errMessage);
+                                    notifyMessageAdded(errMessage);
+                                }
+                            }
+                    );
                 }
         );
     }
 
     public void clearHistory() {
         messageHistory.clear();
+        memoryManager.clearMemory();
         initWelcomeMessage();
     }
 

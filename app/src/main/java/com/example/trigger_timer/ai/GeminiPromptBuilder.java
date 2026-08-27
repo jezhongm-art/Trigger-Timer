@@ -1,5 +1,6 @@
 package com.example.trigger_timer.ai;
 
+import com.example.trigger_timer.ai.model.ConversationMemory;
 import com.example.trigger_timer.model.Exercise;
 import com.example.trigger_timer.model.ExerciseSetConfig;
 import com.example.trigger_timer.model.TrainingRecipe;
@@ -8,15 +9,22 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Builds structured context and system instructions for Gemini API based on user's saved recipes.
+ * Builds structured hierarchical prompt context combining:
+ * 1. System instruction (anti-hallucination & role rules)
+ * 2. Current live training recipe data (placed upfront for implicit context caching)
+ * 3. Long-term memory & compressed summary (ConversationMemory)
  */
 public class GeminiPromptBuilder {
 
     /**
-     * Builds the system instruction string with strict anti-hallucination rules.
+     * Builds the complete system instruction with recipe context and long-term memory.
      */
-    public static String buildSystemInstruction(TrainingRecipe currentRecipe, List<TrainingRecipe> allRecipes) {
+    public static String buildSystemInstruction(TrainingRecipe currentRecipe,
+                                               List<TrainingRecipe> allRecipes,
+                                               ConversationMemory longTermMemory) {
         StringBuilder sb = new StringBuilder();
+
+        // 1. Core Role & System Instructions
         sb.append("あなたはAndroidトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIアシスタントです。\n");
         sb.append("ユーザーがアプリに保存したトレーニングレシピの構造（種目名、セット数、各セット後のインターバル秒数）を正確に理解し、それに基づいて回答してください。\n\n");
 
@@ -26,7 +34,8 @@ public class GeminiPromptBuilder {
         sb.append("3. 一般的なトレーニング理論やアドバイスを述べる場合は、ユーザーの登録データと混同しないよう「一般的には〜」と明確に区別して説明してください。\n");
         sb.append("4. 日本語で、丁寧かつ簡潔で分かりやすい言葉遣いで回答してください。絵文字は使用しないでください。\n\n");
 
-        sb.append("【ユーザーが登録しているトレーニングレシピデータ】\n");
+        // 2. Current Recipe Data (Placed upfront for prompt caching optimization)
+        sb.append("【ユーザーが登録している最新トレーニングレシピデータ】\n");
         if (currentRecipe != null) {
             sb.append("■ 現在選択中のレシピ:\n");
             sb.append(formatSingleRecipe(currentRecipe)).append("\n");
@@ -41,6 +50,11 @@ public class GeminiPromptBuilder {
             }
         } else if (currentRecipe == null) {
             sb.append("※ 現在、アプリ内に登録されているレシピはありません。\n");
+        }
+
+        // 3. Long-term Memory & Compressed History
+        if (longTermMemory != null && !longTermMemory.isEmpty()) {
+            sb.append("\n").append(longTermMemory.toPromptContextText()).append("\n");
         }
 
         return sb.toString();
