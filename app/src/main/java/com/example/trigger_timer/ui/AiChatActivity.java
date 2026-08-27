@@ -74,6 +74,10 @@ public class AiChatActivity extends AppCompatActivity
         initViews();
         setupRecyclerView();
         setupListeners();
+
+        // Immediately listen to manager events to ensure zero-latency user message rendering
+        chatManager.addListener(this);
+
         updateApiKeyBanner();
         updateContextSummary();
     }
@@ -234,7 +238,7 @@ public class AiChatActivity extends AppCompatActivity
     @Override
     public void onLoadingStateChanged(boolean isLoading) {
         layoutLoadingBar.setVisibility(isLoading ? View.VISIBLE : View.GONE);
-        tvLoadingStatus.setText("AIがレシピを確認して回答を作成中...");
+        tvLoadingStatus.setText("AIが回答を作成中...");
         btnSendMessage.setEnabled(!isLoading);
         btnSendMessage.setAlpha(isLoading ? 0.4f : 1.0f);
     }
@@ -250,6 +254,7 @@ public class AiChatActivity extends AppCompatActivity
     @Override
     public void onContextScopeChanged(ContextScope scope) {
         updateContextSummary();
+        chatAdapter.setMessages(chatManager.getMessageHistory());
     }
 
     // --- OnRecipeProposalActionListener Callbacks ---
@@ -299,5 +304,10 @@ public class AiChatActivity extends AppCompatActivity
     public void onCancelRecipe(ChatMessage message, TrainingRecipe recipe) {
         message.setRecipeCancelled(true);
         chatManager.notifyMessageUpdated(message);
+    }
+
+    @Override
+    public void onRetryMessage(String originalUserText) {
+        chatManager.retryMessage(originalUserText);
     }
 }

@@ -2,6 +2,8 @@ package com.example.trigger_timer.ai;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import com.example.trigger_timer.ai.model.ConversationMemory;
@@ -15,6 +17,7 @@ import java.util.List;
 /**
  * Manages chat session state, persistent message history, ContextScope switching, and coordinates auto-compression with Gemini 3.7 Flash.
  * Implements Singleton pattern to ensure a Single Source of Truth across Activity lifecycles.
+ * Guarantees immediate main-thread dispatching for zero-latency user message rendering and timeout recovery.
  */
 public class GeminiChatManager {
     private static final String TAG = "GeminiChatManager";
@@ -39,6 +42,7 @@ public class GeminiChatManager {
     private final ChatHistoryRepository historyRepository;
     private final GeminiClient geminiClient;
     private final ConversationCompressionManager compressionManager;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private final List<ChatMessage> messageHistory = new ArrayList<>();
     private final List<ChatListener> listeners = new ArrayList<>();
@@ -84,9 +88,11 @@ public class GeminiChatManager {
         this.contextScope = scope;
         chatPrefs.edit().putString(KEY_CONTEXT_SCOPE, scope.name()).apply();
         Log.d(TAG, "ContextScope updated to: " + scope.name());
-        for (ChatListener l : listeners) {
-            l.onContextScopeChanged(scope);
-        }
+        mainHandler.post(() -> {
+            for (ChatListener l : listeners) {
+                l.onContextScopeChanged(scope);
+            }
+        });
     }
 
     private synchronized void loadPersistentHistory() {
@@ -100,13 +106,13 @@ public class GeminiChatManager {
         }
     }
 
-    public void addListener(ChatListener listener) {
+    public synchronized void addListener(ChatListener listener) {
         if (listener != null && !listeners.contains(listener)) {
             listeners.add(listener);
         }
     }
 
-    public void removeListener(ChatListener listener) {
+    public synchronized void removeListener(ChatListener listener) {
         listeners.remove(listener);
     }
 
@@ -157,7 +163,7 @@ public class GeminiChatManager {
     }
 
     /**
-     * Sends a new user message to Gemini 3.7 Flash with immediate persistence, dynamic scoped context, and retry handling.
+     * Sends a new user message to Gemini 3.7 Flash with immediate persistence, instant UI dispatch, and timeout recovery.
      */
     public synchronized void sendMessage(String userText) {
         if (userText == null || userText.trim().isEmpty() || isLoading) {
@@ -169,12 +175,40 @@ public class GeminiChatManager {
         // 1. Capture snapshot of past conversation history BEFORE adding current user message
         List<ChatMessage> pastHistory = new ArrayList<>(messageHistory);
 
-        // 2. Immediately persist User Message to Single Source of Truth for UI
+        // 2. Immediately persist User Message to Single Source of Truth and dispatch to UI (0ms)
         ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
         messageHistory.add(userMessage);
         historyRepository.saveHistory(messageHistory);
         notifyMessageAdded(userMessage);
 
+        executeApiTransmission(cleanText, pastHistory, false);
+    }
+
+    /**
+     * Retries sending a previous message without duplicating the user message bubble in the history.
+     */
+    public synchronized void retryMessage(String originalUserText) {
+        if (originalUserText == null || originalUserText.trim().isEmpty() || isLoading) {
+            return;
+        }
+
+        String cleanText = originalUserText.trim();
+
+        // Remove the trailing error message if any
+        if (!messageHistory.isEmpty()) {
+            ChatMessage last = messageHistory.get(messageHistory.size() - 1);
+            if (last.isError()) {
+                messageHistory.remove(messageHistory.size() - 1);
+                historyRepository.saveHistory(messageHistory);
+                notifyHistoryReload();
+            }
+        }
+
+        List<ChatMessage> pastHistory = new ArrayList<>(messageHistory);
+        executeApiTransmission(cleanText, pastHistory, true);
+    }
+
+    private synchronized void executeApiTransmission(String cleanText, List<ChatMessage> pastHistory, boolean isRetry) {
         String apiKey = apiKeyManager.getApiKey();
         if (apiKey == null || apiKey.trim().isEmpty()) {
             ChatMessage errMessage = new ChatMessage(
@@ -191,12 +225,12 @@ public class GeminiChatManager {
         setLoading(true);
         notifyRetryState(null);
 
-        // 3. Fetch fresh live recipe data from app
+        // Fetch fresh live recipe data from app
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
         List<TrainingRecipe> allRecipes = contextProvider.getAllRecipes();
         ContextScope activeScope = this.contextScope;
 
-        // 4. Prepare compressed context for API transmission using pastHistory (excluding current user turn)
+        // Prepare compressed context using pastHistory
         String baseSystemInstruction = GeminiPromptBuilder.buildSystemInstruction(
                 activeScope,
                 currentRecipe,
@@ -255,6 +289,9 @@ public class GeminiChatManager {
                                     setLoading(false);
                                     notifyRetryState(null);
                                     ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
+                                    errMessage.setRetryable(true);
+                                    errMessage.setRetryUserText(cleanText);
+
                                     synchronized (GeminiChatManager.this) {
                                         messageHistory.add(errMessage);
                                         historyRepository.saveHistory(messageHistory);
@@ -282,9 +319,11 @@ public class GeminiChatManager {
 
     public synchronized void notifyMessageUpdated(ChatMessage message) {
         historyRepository.saveHistory(messageHistory);
-        for (ChatListener l : listeners) {
-            l.onMessageUpdated(message);
-        }
+        mainHandler.post(() -> {
+            for (ChatListener l : listeners) {
+                l.onMessageUpdated(message);
+            }
+        });
     }
 
     public synchronized void clearHistory() {
@@ -292,24 +331,39 @@ public class GeminiChatManager {
         historyRepository.clearHistory();
         memoryManager.clearMemory();
         initWelcomeMessage();
+        notifyHistoryReload();
     }
 
     private void setLoading(boolean loading) {
         this.isLoading = loading;
-        for (ChatListener l : listeners) {
-            l.onLoadingStateChanged(loading);
-        }
+        mainHandler.post(() -> {
+            for (ChatListener l : listeners) {
+                l.onLoadingStateChanged(loading);
+            }
+        });
     }
 
     private void notifyMessageAdded(ChatMessage message) {
-        for (ChatListener l : listeners) {
-            l.onMessageAdded(message);
-        }
+        mainHandler.post(() -> {
+            for (ChatListener l : listeners) {
+                l.onMessageAdded(message);
+            }
+        });
     }
 
     private void notifyRetryState(String message) {
-        for (ChatListener l : listeners) {
-            l.onRetryStateChanged(message);
-        }
+        mainHandler.post(() -> {
+            for (ChatListener l : listeners) {
+                l.onRetryStateChanged(message);
+            }
+        });
+    }
+
+    private void notifyHistoryReload() {
+        mainHandler.post(() -> {
+            for (ChatListener l : listeners) {
+                l.onContextScopeChanged(contextScope);
+            }
+        });
     }
 }

@@ -16,11 +16,12 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 
 import com.example.trigger_timer.R;
+import com.example.trigger_timer.ai.GeminiClient;
 import com.example.trigger_timer.manager.ApiKeyManager;
 import com.google.android.material.button.MaterialButton;
 
 /**
- * Dialog for entering, updating, and removing the Gemini API key securely.
+ * Dialog for entering, testing, updating, and removing the Gemini API key securely.
  */
 public class GeminiSettingsDialog extends Dialog {
 
@@ -29,11 +30,14 @@ public class GeminiSettingsDialog extends Dialog {
     }
 
     private final ApiKeyManager apiKeyManager;
+    private final GeminiClient geminiClient;
     private final OnApiKeyChangedListener listener;
 
     private EditText etApiKey;
     private ImageView btnToggleVisibility;
     private TextView tvApiKeyStatus;
+    private MaterialButton btnTestApiKey;
+    private TextView tvTestResult;
     private MaterialButton btnDeleteApiKey;
     private MaterialButton btnCancelApiKey;
     private MaterialButton btnSaveApiKey;
@@ -43,6 +47,7 @@ public class GeminiSettingsDialog extends Dialog {
     public GeminiSettingsDialog(@NonNull Context context, OnApiKeyChangedListener listener) {
         super(context);
         this.apiKeyManager = ApiKeyManager.getInstance(context);
+        this.geminiClient = new GeminiClient();
         this.listener = listener;
         initView();
     }
@@ -63,6 +68,8 @@ public class GeminiSettingsDialog extends Dialog {
         etApiKey = findViewById(R.id.etApiKey);
         btnToggleVisibility = findViewById(R.id.btnToggleVisibility);
         tvApiKeyStatus = findViewById(R.id.tvApiKeyStatus);
+        btnTestApiKey = findViewById(R.id.btnTestApiKey);
+        tvTestResult = findViewById(R.id.tvTestResult);
         btnDeleteApiKey = findViewById(R.id.btnDeleteApiKey);
         btnCancelApiKey = findViewById(R.id.btnCancelApiKey);
         btnSaveApiKey = findViewById(R.id.btnSaveApiKey);
@@ -79,6 +86,35 @@ public class GeminiSettingsDialog extends Dialog {
                 btnToggleVisibility.setImageResource(R.drawable.ic_visibility);
             }
             etApiKey.setSelection(etApiKey.getText().length());
+        });
+
+        btnTestApiKey.setOnClickListener(v -> {
+            String testKey = etApiKey.getText().toString().trim();
+            if (testKey.isEmpty()) {
+                Toast.makeText(getContext(), "APIキーを入力してください", Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            btnTestApiKey.setEnabled(false);
+            tvTestResult.setVisibility(View.VISIBLE);
+            tvTestResult.setText("接続確認中...");
+            tvTestResult.setTextColor(getContext().getColor(R.color.text_secondary));
+
+            geminiClient.testConnection(testKey, new GeminiClient.TestConnectionCallback() {
+                @Override
+                public void onSuccess(String message) {
+                    btnTestApiKey.setEnabled(true);
+                    tvTestResult.setText("接続成功（正常に利用可能です）");
+                    tvTestResult.setTextColor(getContext().getColor(R.color.accent_green));
+                }
+
+                @Override
+                public void onError(int httpStatusCode, String message) {
+                    btnTestApiKey.setEnabled(true);
+                    tvTestResult.setText(message);
+                    tvTestResult.setTextColor(getContext().getColor(R.color.accent_red));
+                }
+            });
         });
 
         btnSaveApiKey.setOnClickListener(v -> {

@@ -22,13 +22,15 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * RecyclerView Adapter for displaying AI chat messages and AI-proposed TrainingRecipe cards.
+ * RecyclerView Adapter for displaying AI chat messages, AI-proposed TrainingRecipe cards,
+ * and retryable system error cards.
  */
 public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.MessageViewHolder> {
 
     public interface OnRecipeProposalActionListener {
         void onAddRecipe(ChatMessage message, TrainingRecipe recipe);
         void onCancelRecipe(ChatMessage message, TrainingRecipe recipe);
+        default void onRetryMessage(String originalUserText) {}
     }
 
     private final List<ChatMessage> messages = new ArrayList<>();
@@ -78,6 +80,7 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         holder.layoutUserMessage.setVisibility(View.GONE);
         holder.layoutSystemMessage.setVisibility(View.GONE);
         holder.layoutProposedRecipeCard.setVisibility(View.GONE);
+        holder.btnRetryMessage.setVisibility(View.GONE);
 
         if (msg.getSender() == ChatMessage.Sender.USER) {
             holder.layoutUserMessage.setVisibility(View.VISIBLE);
@@ -126,6 +129,15 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         } else if (msg.getSender() == ChatMessage.Sender.SYSTEM) {
             holder.layoutSystemMessage.setVisibility(View.VISIBLE);
             holder.tvSystemMessageText.setText(msg.getText());
+
+            if (msg.isRetryable() && msg.getRetryUserText() != null) {
+                holder.btnRetryMessage.setVisibility(View.VISIBLE);
+                holder.btnRetryMessage.setOnClickListener(v -> {
+                    if (recipeActionListener != null) {
+                        recipeActionListener.onRetryMessage(msg.getRetryUserText());
+                    }
+                });
+            }
         }
     }
 
@@ -136,13 +148,16 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
 
         for (int i = 0; i < exercises.size(); i++) {
             Exercise ex = exercises.get(i);
+            if (ex == null) continue;
             sb.append("• ").append(ex.getName()).append(" (").append(ex.getSetCount()).append("セット)\n");
 
             List<ExerciseSetConfig> sets = ex.getSets();
-            if (sets != null) {
+            if (sets != null && !sets.isEmpty()) {
                 sb.append("  休憩: ");
                 for (int s = 0; s < sets.size(); s++) {
-                    int sec = sets.get(s).getIntervalAfterSeconds();
+                    ExerciseSetConfig sc = sets.get(s);
+                    if (sc == null) continue;
+                    int sec = sc.getIntervalAfterSeconds();
                     int m = sec / 60;
                     int secRem = sec % 60;
                     String timeStr = String.format(Locale.getDefault(), "%02d:%02d", m, secRem);
@@ -177,6 +192,7 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
 
         final LinearLayout layoutSystemMessage;
         final TextView tvSystemMessageText;
+        final MaterialButton btnRetryMessage;
 
         MessageViewHolder(@NonNull View itemView) {
             super(itemView);
@@ -196,6 +212,7 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
 
             layoutSystemMessage = itemView.findViewById(R.id.layoutSystemMessage);
             tvSystemMessageText = itemView.findViewById(R.id.tvSystemMessageText);
+            btnRetryMessage = itemView.findViewById(R.id.btnRetryMessage);
         }
     }
 }
