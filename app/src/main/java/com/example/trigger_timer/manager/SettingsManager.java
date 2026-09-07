@@ -3,6 +3,9 @@ package com.example.trigger_timer.manager;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+/**
+ * Manages user settings with asynchronous non-blocking storage operations.
+ */
 public class SettingsManager {
     private static final String PREF_NAME = "trigger_timer_prefs";
     private static final String KEY_DURATION_SECONDS = "duration_seconds";
@@ -35,7 +38,7 @@ public class SettingsManager {
     }
 
     public void setDurationSeconds(int seconds) {
-        preferences.edit().putInt(KEY_DURATION_SECONDS, seconds).commit();
+        preferences.edit().putInt(KEY_DURATION_SECONDS, seconds).apply();
     }
 
     public boolean isTriggerMasterEnabled() {
@@ -43,7 +46,7 @@ public class SettingsManager {
     }
 
     public void setTriggerMasterEnabled(boolean enabled) {
-        preferences.edit().putBoolean(KEY_TRIGGER_MASTER_ENABLED, enabled).commit();
+        preferences.edit().putBoolean(KEY_TRIGGER_MASTER_ENABLED, enabled).apply();
     }
 
     public boolean isVolumeUpTriggerEnabled() {
@@ -51,7 +54,7 @@ public class SettingsManager {
     }
 
     public void setVolumeUpTriggerEnabled(boolean enabled) {
-        preferences.edit().putBoolean(KEY_VOL_UP_ENABLED, enabled).commit();
+        preferences.edit().putBoolean(KEY_VOL_UP_ENABLED, enabled).apply();
     }
 
     public boolean isVolumeDownTriggerEnabled() {
@@ -59,7 +62,7 @@ public class SettingsManager {
     }
 
     public void setVolumeDownTriggerEnabled(boolean enabled) {
-        preferences.edit().putBoolean(KEY_VOL_DOWN_ENABLED, enabled).commit();
+        preferences.edit().putBoolean(KEY_VOL_DOWN_ENABLED, enabled).apply();
     }
 
     public boolean isVibrationEnabled() {
@@ -67,7 +70,7 @@ public class SettingsManager {
     }
 
     public void setVibrationEnabled(boolean enabled) {
-        preferences.edit().putBoolean(KEY_VIBRATION_ENABLED, enabled).commit();
+        preferences.edit().putBoolean(KEY_VIBRATION_ENABLED, enabled).apply();
     }
 
     public boolean isSoundEnabled() {
@@ -75,7 +78,7 @@ public class SettingsManager {
     }
 
     public void setSoundEnabled(boolean enabled) {
-        preferences.edit().putBoolean(KEY_SOUND_ENABLED, enabled).commit();
+        preferences.edit().putBoolean(KEY_SOUND_ENABLED, enabled).apply();
     }
 
     public int getFixedVolumeIndex() {
@@ -83,7 +86,7 @@ public class SettingsManager {
     }
 
     public void setFixedVolumeIndex(int volumeIndex) {
-        preferences.edit().putInt(KEY_FIXED_VOLUME_INDEX, volumeIndex).commit();
+        preferences.edit().putInt(KEY_FIXED_VOLUME_INDEX, volumeIndex).apply();
     }
 
     public int getFixedVolumePercent() {
@@ -91,6 +94,6 @@ public class SettingsManager {
     }
 
     public void setFixedVolumePercent(int percent) {
-        preferences.edit().putInt(KEY_FIXED_VOLUME_PERCENT, percent).commit();
+        preferences.edit().putInt(KEY_FIXED_VOLUME_PERCENT, percent).apply();
     }
 }

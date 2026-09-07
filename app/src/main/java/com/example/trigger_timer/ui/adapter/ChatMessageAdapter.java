@@ -41,6 +41,18 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
     }
 
     public void setMessages(List<ChatMessage> newMessages) {
+        if (newMessages == null && messages.isEmpty()) return;
+        if (newMessages != null && newMessages.size() == messages.size()) {
+            boolean identical = true;
+            for (int i = 0; i < messages.size(); i++) {
+                if (!messages.get(i).getId().equals(newMessages.get(i).getId())) {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return;
+        }
+
         messages.clear();
         if (newMessages != null) {
             messages.addAll(newMessages);

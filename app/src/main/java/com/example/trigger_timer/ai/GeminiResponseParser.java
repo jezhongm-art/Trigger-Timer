@@ -13,8 +13,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Parses Gemini structured response into either standard chat message or AI-generated TrainingRecipe.
- * Implements robust JSON extraction fallback to handle markdown blocks, code fences, or surrounding text.
+ * Parses Gemini response into either a standard chat message or an AI-generated TrainingRecipe.
+ * For normal chat in Gemini 3.8 Flash, responses are plain text directly.
+ * For recipe generation requests, responses are Structured Output JSON.
  */
 public class GeminiResponseParser {
     private static final String TAG = "GeminiResponseParser";
@@ -75,10 +76,12 @@ public class GeminiResponseParser {
         }
         cleanText = cleanText.trim();
 
-        // 1. Direct JSON parse attempt
-        ParsedResponse directResult = tryParseJson(cleanText, rawText);
-        if (directResult != null) {
-            return directResult;
+        // 1. Direct JSON parse attempt (if response starts with JSON object)
+        if (cleanText.startsWith("{") && cleanText.endsWith("}")) {
+            ParsedResponse directResult = tryParseJson(cleanText, rawText);
+            if (directResult != null) {
+                return directResult;
+            }
         }
 
         // 2. Fallback: Extract innermost or outer '{' ... '}' if surrounding text exists
@@ -92,31 +95,32 @@ public class GeminiResponseParser {
             }
         }
 
-        // 3. Fallback to normal text chat response
-        Log.d(TAG, "Response is plain text or fallback chat format.");
+        // 3. Default: Normal plain text chat response
         return new ParsedResponse(ParsedResponse.ACTION_CHAT, rawText.trim(), null, null);
     }
 
     private static ParsedResponse tryParseJson(String jsonCandidate, String fallbackRawText) {
         try {
             JSONObject root = new JSONObject(jsonCandidate);
-            String action = root.optString("action", ParsedResponse.ACTION_CHAT);
+            String action = root.optString("action", "");
             String message = root.optString("message", "");
 
-            if (ParsedResponse.ACTION_CREATE_RECIPE.equals(action) && root.has("recipe")) {
-                JSONObject recipeJson = root.getJSONObject("recipe");
+            // Recipe structure check
+            if (ParsedResponse.ACTION_CREATE_RECIPE.equals(action) || root.has("recipe") || (root.has("exercises") && root.has("name"))) {
+                JSONObject recipeJson = root.has("recipe") ? root.getJSONObject("recipe") : root;
                 TrainingRecipe recipe = parseRecipeJson(recipeJson);
 
                 RecipeGenerationValidator.ValidationResult valResult = RecipeGenerationValidator.validate(recipe);
                 if (valResult.isValid()) {
-                    return new ParsedResponse(action, message, recipe, null);
+                    return new ParsedResponse(ParsedResponse.ACTION_CREATE_RECIPE, message, recipe, null);
                 } else {
                     Log.w(TAG, "AI generated recipe validation failed: " + valResult.getErrorMessage());
-                    return new ParsedResponse(action, message, null, valResult.getErrorMessage());
+                    return new ParsedResponse(ParsedResponse.ACTION_CREATE_RECIPE, message, null, valResult.getErrorMessage());
                 }
-            } else {
-                return new ParsedResponse(ParsedResponse.ACTION_CHAT, message.isEmpty() ? fallbackRawText.trim() : message, null, null);
+            } else if (!message.isEmpty()) {
+                return new ParsedResponse(ParsedResponse.ACTION_CHAT, message, null, null);
             }
+            return null;
         } catch (Exception e) {
             return null; // Not valid JSON
         }

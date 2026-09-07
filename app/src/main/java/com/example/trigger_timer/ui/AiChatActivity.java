@@ -90,11 +90,14 @@ public class AiChatActivity extends AppCompatActivity implements
         super.onResume();
         chatManager.addListener(this);
 
-        // Always sync with the latest complete persistent history
+        // Sync with the latest complete persistent history only if count changed
         if (chatAdapter != null && chatManager != null) {
-            chatAdapter.setMessages(chatManager.getMessageHistory());
-            if (chatAdapter.getItemCount() > 0) {
-                rvChatMessages.scrollToPosition(chatAdapter.getItemCount() - 1);
+            List<ChatMessage> history = chatManager.getMessageHistory();
+            if (chatAdapter.getItemCount() != history.size()) {
+                chatAdapter.setMessages(history);
+                if (chatAdapter.getItemCount() > 0) {
+                    rvChatMessages.scrollToPosition(chatAdapter.getItemCount() - 1);
+                }
             }
         }
 
@@ -309,6 +312,8 @@ public class AiChatActivity extends AppCompatActivity implements
     public void onLoadingStateChanged(boolean isLoading) {
         layoutLoadingBar.setVisibility(isLoading ? View.VISIBLE : View.GONE);
         tvLoadingStatus.setText("AIが回答を作成中...");
+        btnSendMessage.setEnabled(!isLoading);
+        etMessageInput.setEnabled(!isLoading);
     }
 
     @Override
@@ -330,7 +335,6 @@ public class AiChatActivity extends AppCompatActivity implements
     @Override
     public void onContextScopeChanged(ContextScope scope) {
         updateContextSummary();
-        chatAdapter.setMessages(chatManager.getMessageHistory());
     }
 
     // --- OnRecipeProposalActionListener Callbacks ---

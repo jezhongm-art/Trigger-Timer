@@ -80,4 +80,62 @@ public class MemoryManager {
             this.cachedMemory = new ConversationMemory();
         }
     }
+
+    /**
+     * Trims memory to fit within the specified token budget.
+     * Truncates summary and limits list sizes to prevent memory from growing unboundedly.
+     *
+     * @param maxTokens Maximum allowed tokens for the memory prompt text
+     * @return true if trimming was performed
+     */
+    public synchronized boolean trimMemoryIfNeeded(int maxTokens) {
+        ConversationMemory mem = getMemory();
+        if (mem == null || mem.isEmpty()) return false;
+
+        String promptText = mem.toPromptContextText();
+        int currentTokens = (int) (promptText.length() * 1.25);
+
+        if (currentTokens <= maxTokens) return false;
+
+        Log.d(TAG, "Memory exceeds budget (" + currentTokens + " > " + maxTokens + "). Trimming...");
+
+        // Step 1: Limit list sizes (keep most recent entries)
+        int maxListSize = 5;
+        trimList(mem.getPreferences(), maxListSize);
+        trimList(mem.getGoals(), maxListSize);
+        trimList(mem.getDecisions(), maxListSize);
+
+        // Step 2: Truncate summary if still over budget
+        promptText = mem.toPromptContextText();
+        currentTokens = (int) (promptText.length() * 1.25);
+
+        if (currentTokens > maxTokens && mem.getSummary() != null) {
+            int maxSummaryChars = (int) (maxTokens / 1.25) - (promptText.length() - mem.getSummary().length());
+            if (maxSummaryChars > 50) {
+                mem.setSummary(mem.getSummary().substring(0, Math.min(mem.getSummary().length(), maxSummaryChars)));
+            }
+        }
+
+        // Step 3: Further reduce list sizes if still over
+        promptText = mem.toPromptContextText();
+        currentTokens = (int) (promptText.length() * 1.25);
+        if (currentTokens > maxTokens) {
+            trimList(mem.getPreferences(), 3);
+            trimList(mem.getGoals(), 3);
+            trimList(mem.getDecisions(), 3);
+        }
+
+        saveMemory(mem);
+        int finalTokens = (int) (mem.toPromptContextText().length() * 1.25);
+        Log.d(TAG, "Memory trimmed: " + currentTokens + " -> " + finalTokens + " tokens");
+        return true;
+    }
+
+    private void trimList(java.util.List<String> list, int maxSize) {
+        if (list == null) return;
+        while (list.size() > maxSize) {
+            list.remove(0); // Remove oldest entries
+        }
+    }
 }
+

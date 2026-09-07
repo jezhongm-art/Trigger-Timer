@@ -29,6 +29,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
+    packaging {
+        resources {
+            excludes += "META-INF/INDEX.LIST"
+            excludes += "META-INF/DEPENDENCIES"
+        }
+    }
 }
 
 dependencies {
@@ -39,11 +45,9 @@ dependencies {
     implementation(libs.constraintlayout)
     implementation(libs.androidx.media)
 
-    // Gemini API & Modern Networking Dependencies
-    implementation("com.google.ai.client.generativeai:generativeai:0.7.0")
+    // Google GenAI SDK
+    implementation("com.google.genai:google-genai:1.70.0")
     implementation("com.google.guava:guava:31.1-android")
-    implementation("com.squareup.retrofit2:retrofit:2.11.0")
-    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
     implementation("org.jsoup:jsoup:1.17.2")
 
     testImplementation(libs.junit)

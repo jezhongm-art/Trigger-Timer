@@ -30,6 +30,8 @@ public class ApiKeyManager {
 
     private static ApiKeyManager instance;
     private final SharedPreferences preferences;
+    private volatile String cachedApiKey = null;
+    private volatile boolean isCacheLoaded = false;
 
     private ApiKeyManager(Context context) {
         this.preferences = context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
@@ -51,13 +53,14 @@ public class ApiKeyManager {
             return false;
         }
 
+        String cleanKey = apiKey.trim();
         try {
             SecretKey secretKey = getOrCreateSecretKey();
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, secretKey);
 
             byte[] iv = cipher.getIV();
-            byte[] encryptedBytes = cipher.doFinal(apiKey.trim().getBytes(StandardCharsets.UTF_8));
+            byte[] encryptedBytes = cipher.doFinal(cleanKey.getBytes(StandardCharsets.UTF_8));
 
             String encString = Base64.encodeToString(encryptedBytes, Base64.DEFAULT);
             String ivString = Base64.encodeToString(iv, Base64.DEFAULT);
@@ -65,9 +68,12 @@ public class ApiKeyManager {
             preferences.edit()
                     .putString(KEY_ENCRYPTED_API_KEY, encString)
                     .putString(KEY_IV, ivString)
-                    .commit();
+                    .apply();
 
-            Log.d(TAG, "Gemini API key saved securely.");
+            this.cachedApiKey = cleanKey;
+            this.isCacheLoaded = true;
+
+            Log.d(TAG, "Gemini API key saved securely and cached in memory.");
             return true;
         } catch (Exception e) {
             Log.e(TAG, "Failed to encrypt and save API key", e);
@@ -77,12 +83,19 @@ public class ApiKeyManager {
 
     /**
      * Decrypts and returns the Gemini API key, or null if not set or invalid.
+     * Uses memory cache to avoid expensive Main Thread Keystore operations.
      */
     public synchronized String getApiKey() {
+        if (isCacheLoaded) {
+            return cachedApiKey;
+        }
+
         String encString = preferences.getString(KEY_ENCRYPTED_API_KEY, null);
         String ivString = preferences.getString(KEY_IV, null);
 
         if (encString == null || ivString == null) {
+            this.cachedApiKey = null;
+            this.isCacheLoaded = true;
             return null;
         }
 
@@ -96,15 +109,19 @@ public class ApiKeyManager {
             cipher.init(Cipher.DECRYPT_MODE, secretKey, spec);
 
             byte[] decryptedBytes = cipher.doFinal(encryptedBytes);
-            return new String(decryptedBytes, StandardCharsets.UTF_8);
+            this.cachedApiKey = new String(decryptedBytes, StandardCharsets.UTF_8);
+            this.isCacheLoaded = true;
+            return cachedApiKey;
         } catch (Exception e) {
             Log.e(TAG, "Failed to decrypt API key", e);
+            this.cachedApiKey = null;
+            this.isCacheLoaded = true;
             return null;
         }
     }
 
     /**
-     * Checks if a Gemini API key is currently saved.
+     * Checks if a Gemini API key is currently saved (0ms in-memory check).
      */
     public synchronized boolean hasApiKey() {
         String key = getApiKey();
@@ -115,11 +132,13 @@ public class ApiKeyManager {
      * Deletes the stored Gemini API key.
      */
     public synchronized void clearApiKey() {
+        this.cachedApiKey = null;
+        this.isCacheLoaded = true;
         preferences.edit()
                 .remove(KEY_ENCRYPTED_API_KEY)
                 .remove(KEY_IV)
-                .commit();
-        Log.d(TAG, "Gemini API key cleared.");
+                .apply();
+        Log.d(TAG, "Gemini API key cleared from storage and cache.");
     }
 
     private SecretKey getOrCreateSecretKey() throws Exception {

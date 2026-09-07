@@ -4,43 +4,65 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
-import com.example.trigger_timer.ai.api.GeminiApiService;
-import com.example.trigger_timer.ai.api.RetrofitClientInstance;
-import com.example.trigger_timer.ai.dto.Content;
-import com.example.trigger_timer.ai.dto.GeminiApiRequest;
-import com.example.trigger_timer.ai.dto.GeminiApiResponse;
-import com.example.trigger_timer.ai.dto.GenerationConfig;
-import com.example.trigger_timer.ai.dto.Part;
-import com.example.trigger_timer.ai.dto.SystemInstruction;
 import com.example.trigger_timer.ai.model.ConversationMemory;
-import com.google.gson.JsonSyntaxException;
+import com.google.genai.Client;
+import com.google.genai.errors.ApiException;
+import com.google.genai.errors.ClientException;
+import com.google.genai.errors.GenAiIOException;
+import com.google.genai.errors.ServerException;
+import com.google.genai.types.ClientOptions;
+import com.google.genai.types.Content;
+import com.google.genai.types.GenerateContentConfig;
+import com.google.genai.types.GenerateContentResponse;
+import com.google.genai.types.HttpOptions;
+import com.google.genai.types.Part;
+import com.google.genai.types.ThinkingConfig;
 
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
-import retrofit2.Response;
+import javax.net.ssl.SSLException;
+
+import okhttp3.OkHttpClient;
 
 /**
- * Modern async client for Google Gemini API (model `gemini-3.7-flash`) powered by Retrofit 2 + Gson + OkHttp.
- * Fully adheres to the official Gemini 3.7 Flash REST API schema.
- * Implements precise HTTP error code classification and robust JsonSyntaxException isolation.
+ * Modern async client for Google Gemini API powered by the official Google GenAI SDK (`com.google.genai:google-genai`).
+ * Targeted to `gemini-3.8-flash`.
+ *
+ * Conforms strictly to Gemini 3.8 Flash specifications:
+ * - Uses `thinking_level` ("low") for responsive conversational reasoning.
+ * - Removes deprecated parameters: temperature, top_p, top_k, candidate_count, thinking_budget.
+ * - Sets millisecond-based timeout correctly to prevent premature socket cancellation.
+ * - Injects custom OkHttpClient with robust connect/read/write/call timeouts.
+ * - Accurately classifies exceptions into granular user-facing errors (never masking as generic network error).
+ * - Centralizes retry logic for transient errors (HTTP 503 / timeout) without redundant loops.
  */
 public class GeminiClient {
     private static final String TAG = "GeminiClient";
 
-    public static final String GEMINI_MODEL = "gemini-3.7-flash";
+    public static final String GEMINI_MODEL = "gemini-3.8-flash";
 
-    private static final int MAX_503_RETRIES = 2;
-    private static final long INITIAL_RETRY_DELAY_MS = 1000L;
+    private static final int MAX_TRANSIENT_RETRIES = 1;
+    private static final long INITIAL_RETRY_DELAY_MS = 1500L;
+    private static final int TIMEOUT_MILLIS = 60_000; // 60 seconds in milliseconds
 
-    private final GeminiApiService apiService;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private Client genAiClient;
+    private String currentApiKey;
 
     public interface GeminiCallback {
         void onSuccess(String responseText);
@@ -59,11 +81,48 @@ public class GeminiClient {
     }
 
     public GeminiClient() {
-        this.apiService = RetrofitClientInstance.getApiService();
     }
 
     /**
-     * Executes a minimal connection test via Retrofit to verify API key, model, and connectivity.
+     * Obtains or recreates the Google GenAI SDK Client instance when the API key changes.
+     * Configures custom OkHttpClient with appropriate network timeouts.
+     */
+    private synchronized Client getOrInitClient(String apiKey) {
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            return null;
+        }
+        String cleanKey = apiKey.trim();
+        if (genAiClient == null || !cleanKey.equals(currentApiKey)) {
+            Log.d(TAG, "Initializing Google GenAI SDK Client with updated API key.");
+            this.currentApiKey = cleanKey;
+
+            OkHttpClient customHttpClient = new OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .writeTimeout(15, TimeUnit.SECONDS)
+                    .callTimeout(70, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
+                    .build();
+
+            ClientOptions clientOptions = ClientOptions.builder()
+                    .customHttpClient(customHttpClient)
+                    .build();
+
+            HttpOptions httpOptions = HttpOptions.builder()
+                    .timeout(TIMEOUT_MILLIS) // SDK applies this in milliseconds
+                    .build();
+
+            this.genAiClient = Client.builder()
+                    .apiKey(cleanKey)
+                    .httpOptions(httpOptions)
+                    .clientOptions(clientOptions)
+                    .build();
+        }
+        return genAiClient;
+    }
+
+    /**
+     * Executes a minimal connection test to verify API key, model, and connectivity.
      */
     public void testConnection(String apiKey, TestConnectionCallback callback) {
         if (apiKey == null || apiKey.trim().isEmpty()) {
@@ -73,49 +132,196 @@ public class GeminiClient {
             return;
         }
 
-        String cleanKey = apiKey.trim();
         executor.execute(() -> {
+            long startTime = System.currentTimeMillis();
             try {
-                GeminiApiRequest request = new GeminiApiRequest();
-                request.addContent(new Content("user", "Hello"));
-                request.setGenerationConfig(new GenerationConfig(null, 10, 0));
-
-                Response<GeminiApiResponse> response = apiService.generateContent(cleanKey, request).execute();
-                int responseCode = response.code();
-                Log.d(TAG, "Test connection response code: " + responseCode);
-
-                if (response.isSuccessful() && response.body() != null) {
+                Client client = getOrInitClient(apiKey);
+                if (client == null) {
                     if (callback != null) {
-                        mainHandler.post(() -> callback.onSuccess("Gemini 3.7 Flash への接続に成功しました（正常）"));
+                        mainHandler.post(() -> callback.onError(0, "Clientの初期化に失敗しました。"));
+                    }
+                    return;
+                }
+
+                Log.i(TAG, "[Gemini] test_connection_start: model=" + GEMINI_MODEL);
+
+                GenerateContentConfig config = GenerateContentConfig.builder()
+                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
+                        .build();
+
+                GenerateContentResponse response = client.models.generateContent(
+                        GEMINI_MODEL,
+                        "Hello",
+                        config
+                );
+
+                long durationMs = System.currentTimeMillis() - startTime;
+                if (response != null && response.text() != null) {
+                    Log.i(TAG, "[Gemini] test_connection_success: elapsedMs=" + durationMs);
+                    if (callback != null) {
+                        mainHandler.post(() -> callback.onSuccess("Gemini 3.8 Flash への接続に成功しました（正常）"));
                     }
                 } else {
-                    String errBody = (response.errorBody() != null) ? response.errorBody().string() : "";
-                    Log.w(TAG, "Test connection failed (HTTP " + responseCode + "): " + errBody);
-                    String errorMsg = classifyErrorMessage(responseCode, errBody);
+                    Log.w(TAG, "[Gemini] test_connection_empty: elapsedMs=" + durationMs);
                     if (callback != null) {
-                        mainHandler.post(() -> callback.onError(responseCode, errorMsg));
+                        mainHandler.post(() -> callback.onError(0, "Geminiから空のレスポンスを受信しました。"));
                     }
                 }
-            } catch (SocketTimeoutException e) {
-                if (callback != null) {
-                    mainHandler.post(() -> callback.onError(408, "接続がタイムアウトしました。通信環境を確認してください。"));
-                }
-            } catch (JsonSyntaxException e) {
-                Log.e(TAG, "Test connection JsonSyntaxException", e);
-                if (callback != null) {
-                    mainHandler.post(() -> callback.onError(0, "APIレスポンス形式が不正です (JSON解析エラー)。"));
-                }
             } catch (Exception e) {
-                Log.e(TAG, "Test connection exception", e);
+                long durationMs = System.currentTimeMillis() - startTime;
+                int code = extractStatusCode(e);
+                String msg = classifyExceptionMessage(e);
+                Throwable root = getRootCause(e);
+                Log.e(TAG, String.format("[Gemini] test_connection_failure: exception=%s, message=%s, rootCause=%s, elapsedMs=%d, statusCode=%d",
+                        e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), durationMs, code), e);
                 if (callback != null) {
-                    mainHandler.post(() -> callback.onError(0, "接続エラー: " + e.getMessage()));
+                    mainHandler.post(() -> callback.onError(code, msg));
                 }
             }
         });
     }
 
     /**
-     * Executes a compression request via Retrofit to summarize older conversations.
+     * Sends a normal conversational chat request to Gemini 3.8 Flash (plain text response).
+     */
+    public void generateChatContent(String apiKey,
+                                    String systemInstruction,
+                                    List<ChatMessage> conversationHistory,
+                                    String newUserMessage,
+                                    GeminiCallback callback) {
+
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。");
+            return;
+        }
+
+        executor.execute(() -> {
+            long startTime = System.currentTimeMillis();
+            List<Content> contents = null;
+            try {
+                Client client = getOrInitClient(apiKey);
+                if (client == null) {
+                    postError(callback, "Gemini Clientの初期化に失敗しました。");
+                    return;
+                }
+
+                contents = buildContentList(conversationHistory, newUserMessage);
+
+                GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
+                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
+
+                if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+                    configBuilder.systemInstruction(
+                            Content.fromParts(Part.fromText(systemInstruction.trim()))
+                    );
+                }
+
+                GenerateContentConfig config = configBuilder.build();
+
+                int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
+                boolean hasRecipe = (systemInstruction != null && systemInstruction.contains("参照中のトレーニングレシピ"));
+
+                Log.i(TAG, String.format(
+                        "[Gemini] request_start: model=%s, historyCount=%d, contextTokensEst=%d, hasRecipeContext=%b, chatApiCalls=1",
+                        GEMINI_MODEL, contents.size(), estTokens, hasRecipe));
+
+                GenerateContentResponse response = executeWithRetry(client, GEMINI_MODEL, contents, config, callback);
+                long durationMs = System.currentTimeMillis() - startTime;
+
+                if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
+                    String aiText = response.text().trim();
+                    Log.i(TAG, String.format("[Gemini] response_success: elapsedMs=%d, responseLength=%d",
+                            durationMs, aiText.length()));
+                    postSuccess(callback, aiText);
+                } else {
+                    Log.w(TAG, String.format("[Gemini] request_empty_response: elapsedMs=%d", durationMs));
+                    postError(callback, "AIの応答を処理できませんでした（空の応答）。");
+                }
+
+            } catch (Exception e) {
+                long durationMs = System.currentTimeMillis() - startTime;
+                int code = extractStatusCode(e);
+                Throwable root = getRootCause(e);
+                int count = (contents != null) ? contents.size() : 0;
+                Log.e(TAG, String.format(
+                        "[Gemini] request_failure: exception=%s, message=%s, rootCause=%s (%s), elapsedMs=%d, statusCode=%d, historyCount=%d",
+                        e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage(), durationMs, code, count), e);
+                postError(callback, classifyExceptionMessage(e));
+            }
+        });
+    }
+
+    /**
+     * Sends a recipe generation request to Gemini 3.8 Flash using Structured Output JSON.
+     */
+    public void generateRecipeContent(String apiKey,
+                                      String recipeSystemInstruction,
+                                      List<ChatMessage> conversationHistory,
+                                      String newUserMessage,
+                                      GeminiCallback callback) {
+
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。");
+            return;
+        }
+
+        executor.execute(() -> {
+            long startTime = System.currentTimeMillis();
+            List<Content> contents = null;
+            try {
+                Client client = getOrInitClient(apiKey);
+                if (client == null) {
+                    postError(callback, "Gemini Clientの初期化に失敗しました。");
+                    return;
+                }
+
+                contents = buildContentList(conversationHistory, newUserMessage);
+
+                GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
+                        .responseMimeType("application/json")
+                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
+
+                if (recipeSystemInstruction != null && !recipeSystemInstruction.trim().isEmpty()) {
+                    configBuilder.systemInstruction(
+                            Content.fromParts(Part.fromText(recipeSystemInstruction.trim()))
+                    );
+                }
+
+                GenerateContentConfig config = configBuilder.build();
+
+                int estTokens = ConversationCompressionManager.estimateTokens(recipeSystemInstruction, conversationHistory, newUserMessage);
+                Log.i(TAG, String.format(
+                        "[Gemini] recipe_request_start: model=%s, historyCount=%d, contextTokensEst=%d",
+                        GEMINI_MODEL, contents.size(), estTokens));
+
+                GenerateContentResponse response = executeWithRetry(client, GEMINI_MODEL, contents, config, callback);
+                long durationMs = System.currentTimeMillis() - startTime;
+
+                if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
+                    String jsonText = response.text().trim();
+                    Log.i(TAG, String.format("[Gemini] recipe_response_success: elapsedMs=%d, responseLength=%d",
+                            durationMs, jsonText.length()));
+                    postSuccess(callback, jsonText);
+                } else {
+                    Log.w(TAG, String.format("[Gemini] recipe_empty_response: elapsedMs=%d", durationMs));
+                    postError(callback, "レシピの自動生成に失敗しました（空のレスポンス）。");
+                }
+
+            } catch (Exception e) {
+                long durationMs = System.currentTimeMillis() - startTime;
+                int code = extractStatusCode(e);
+                Throwable root = getRootCause(e);
+                int count = (contents != null) ? contents.size() : 0;
+                Log.e(TAG, String.format(
+                        "[Gemini] recipe_request_failure: exception=%s, message=%s, rootCause=%s (%s), elapsedMs=%d, statusCode=%d, historyCount=%d",
+                        e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage(), durationMs, code, count), e);
+                postError(callback, classifyExceptionMessage(e));
+            }
+        });
+    }
+
+    /**
+     * Executes a conversation compression request to summarize older conversations into long-term memory.
      */
     public void compressConversation(String apiKey,
                                      String historyToCompressText,
@@ -127,7 +333,6 @@ public class GeminiClient {
             return;
         }
 
-        String cleanKey = apiKey.trim();
         executor.execute(() -> {
             long startTime = System.currentTimeMillis();
             String compressionSystemInstruction =
@@ -151,188 +356,120 @@ public class GeminiClient {
             userContent.append("■ 今回圧縮対象の会話履歴:\n").append(historyToCompressText);
 
             try {
-                GeminiApiRequest request = new GeminiApiRequest();
-                request.setSystemInstruction(new SystemInstruction(compressionSystemInstruction));
-                request.addContent(new Content("user", userContent.toString()));
-                request.setGenerationConfig(new GenerationConfig(0.2, 800, 0));
+                Client client = getOrInitClient(apiKey);
+                if (client == null) {
+                    if (callback != null) callback.onError("Client initialization failed");
+                    return;
+                }
 
-                GeminiApiResponse apiResponse = executeRetrofitWithRetry(cleanKey, request, null);
+                Content promptContent = Content.builder()
+                        .role("user")
+                        .parts(Collections.singletonList(Part.fromText(userContent.toString())))
+                        .build();
+
+                GenerateContentConfig config = GenerateContentConfig.builder()
+                        .responseMimeType("application/json")
+                        .systemInstruction(Content.fromParts(Part.fromText(compressionSystemInstruction)))
+                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
+                        .build();
+
+                Log.i(TAG, "[Gemini] compression_request_start: origLength=" + historyToCompressText.length());
+
+                GenerateContentResponse response = executeWithRetry(
+                        client,
+                        GEMINI_MODEL,
+                        Collections.singletonList(promptContent),
+                        config,
+                        null
+                );
+
                 long durationMs = System.currentTimeMillis() - startTime;
 
-                if (apiResponse != null) {
-                    String aiText = apiResponse.getFirstCandidateText();
+                if (response != null && response.text() != null) {
+                    String aiText = response.text().trim();
                     ConversationMemory parsedMemory = parseCompressionJson(aiText);
 
                     int origTokens = (int) (historyToCompressText.length() * 1.25);
                     int compTokens = (int) (parsedMemory.toPromptContextText().length() * 1.25);
-                    Log.d(TAG, "Compression completed in " + durationMs + "ms: origTokens~" + origTokens + ", compTokens~" + compTokens);
+                    Log.i(TAG, String.format("[Gemini] compression_success: elapsedMs=%d, origTokens~%d, compTokens~%d",
+                            durationMs, origTokens, compTokens));
 
                     if (callback != null) {
                         mainHandler.post(() -> callback.onSuccess(parsedMemory, origTokens, compTokens));
                     }
                 } else {
+                    Log.w(TAG, "[Gemini] compression_empty_response: elapsedMs=" + durationMs);
                     if (callback != null) {
-                        mainHandler.post(() -> callback.onError("Compression request failed"));
+                        mainHandler.post(() -> callback.onError("Compression response was empty"));
                     }
                 }
+
             } catch (Exception e) {
-                Log.e(TAG, "Compression execution error", e);
+                long durationMs = System.currentTimeMillis() - startTime;
+                Log.e(TAG, "[Gemini] compression_failure: elapsedMs=" + durationMs + ", " + e.getMessage(), e);
                 if (callback != null) {
-                    mainHandler.post(() -> callback.onError(e.getMessage()));
+                    mainHandler.post(() -> callback.onError(classifyExceptionMessage(e)));
                 }
             }
         });
     }
 
     /**
-     * Sends a chat request to Gemini 3.7 Flash using Retrofit 2 + Gson with low thinking level for ultra-fast instant conversational responses.
+     * Executes generateContent with exponential backoff for transient server errors (HTTP 503 / 502 / 504 / timeout).
      */
-    public void generateChatContent(String apiKey,
-                                   String systemInstruction,
-                                   List<ChatMessage> conversationHistory,
-                                   String newUserMessage,
-                                   GeminiCallback callback) {
+    private GenerateContentResponse executeWithRetry(Client client,
+                                                     String model,
+                                                     List<Content> contents,
+                                                     GenerateContentConfig config,
+                                                     GeminiCallback callback) throws Exception {
 
-        if (apiKey == null || apiKey.trim().isEmpty()) {
-            postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。");
-            return;
-        }
-
-        String cleanKey = apiKey.trim();
-        executor.execute(() -> {
-            long startTime = System.currentTimeMillis();
-            try {
-                GeminiApiRequest request = buildGenerateRequest(systemInstruction, conversationHistory, newUserMessage);
-                request.setGenerationConfig(new GenerationConfig(0.3, 4096, 0));
-
-                int historyCount = (conversationHistory != null) ? conversationHistory.size() : 0;
-                int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
-                Log.d(TAG, "Gemini request started: model=" + GEMINI_MODEL + ", historyCount=" + historyCount + ", estimatedTokens=" + estTokens + ", thinkingLevel=low");
-
-                GeminiApiResponse apiResponse = executeRetrofitWithRetry(cleanKey, request, callback);
-                long durationMs = System.currentTimeMillis() - startTime;
-
-                if (apiResponse != null) {
-                    String aiText = apiResponse.getFirstCandidateText();
-                    if (aiText != null && !aiText.trim().isEmpty()) {
-                        Log.d(TAG, "Gemini response received in " + durationMs + "ms, length=" + aiText.length());
-                        postSuccess(callback, aiText.trim());
-                    } else {
-                        Log.w(TAG, "Gemini empty candidate response in " + durationMs + "ms");
-                        postError(callback, "Geminiから有効な回答が得られませんでした。");
-                    }
-                }
-            } catch (JsonSyntaxException e) {
-                long durationMs = System.currentTimeMillis() - startTime;
-                Log.e(TAG, "Gemini JsonSyntaxException after " + durationMs + "ms", e);
-                postError(callback, "Gemini APIレスポンスの形式が不正です (JSON解析エラー)。");
-            } catch (Exception e) {
-                long durationMs = System.currentTimeMillis() - startTime;
-                Log.e(TAG, "Gemini generateChatContent error after " + durationMs + "ms", e);
-                postError(callback, "リクエスト処理エラー: " + e.getMessage());
-            }
-        });
-    }
-
-    /**
-     * Executes Retrofit call with exponential backoff on HTTP 503 (UNAVAILABLE).
-     */
-    private GeminiApiResponse executeRetrofitWithRetry(String apiKey, GeminiApiRequest request, GeminiCallback callback) throws Exception {
-        for (int attempt = 1; attempt <= MAX_503_RETRIES + 1; attempt++) {
+        for (int attempt = 1; attempt <= MAX_TRANSIENT_RETRIES + 1; attempt++) {
             long attemptStart = System.currentTimeMillis();
             try {
-                Response<GeminiApiResponse> response = apiService.generateContent(apiKey.trim(), request).execute();
-                int responseCode = response.code();
-                long attemptDuration = System.currentTimeMillis() - attemptStart;
-                Log.d(TAG, "Gemini 3.7 Flash Retrofit HTTP " + responseCode + " (Attempt " + attempt + ", " + attemptDuration + "ms)");
+                return client.models.generateContent(model, contents, config);
+            } catch (Exception e) {
+                long duration = System.currentTimeMillis() - attemptStart;
+                int code = extractStatusCode(e);
+                Throwable root = getRootCause(e);
 
-                if (response.isSuccessful() && response.body() != null) {
-                    return response.body();
-                }
+                boolean isTimeout = (root instanceof SocketTimeoutException)
+                        || (root instanceof InterruptedIOException && root.getMessage() != null && root.getMessage().toLowerCase().contains("timeout"))
+                        || (e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout"))
+                        || code == 408;
 
-                // Check for server overload (HTTP 503 UNAVAILABLE, 502, 504)
-                boolean isOverloaded = (responseCode == 503 || responseCode == 502 || responseCode == 504 || responseCode == 408);
-                if (isOverloaded && attempt <= MAX_503_RETRIES) {
+                boolean isTransientServer = (code == 503 || code == 502 || code == 504
+                        || e instanceof ServerException || root instanceof ConnectException);
+
+                if ((isTransientServer || isTimeout) && attempt <= MAX_TRANSIENT_RETRIES) {
                     long backoff = (long) (INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt - 1));
                     long jitter = (long) (Math.random() * 500);
                     long delayMs = backoff + jitter;
 
-                    Log.w(TAG, "Server transient error (" + responseCode + "). Retrying in " + delayMs + "ms (Attempt " + attempt + "/" + MAX_503_RETRIES + ")");
+                    Log.w(TAG, String.format("[Gemini] Transient error (%s / code=%d) after %dms. Retrying in %dms (Attempt %d/%d)",
+                            root.getClass().getSimpleName(), code, duration, delayMs, attempt, MAX_TRANSIENT_RETRIES));
 
                     final int currentAttempt = attempt;
                     final long currentDelayMs = delayMs;
                     if (callback != null) {
-                        mainHandler.post(() -> callback.onRetry(currentAttempt, MAX_503_RETRIES, currentDelayMs));
+                        mainHandler.post(() -> callback.onRetry(currentAttempt, MAX_TRANSIENT_RETRIES, currentDelayMs));
                     }
 
                     Thread.sleep(delayMs);
-                    continue; // Retry
+                    continue;
                 }
 
-                // Handle distinct client and server error codes
-                String errBody = (response.errorBody() != null) ? response.errorBody().string() : "";
-                Log.e(TAG, "Gemini API error (HTTP " + responseCode + "): " + errBody);
-
-                String classifiedMessage = classifyErrorMessage(responseCode, errBody);
-                postError(callback, classifiedMessage);
-                return null;
-
-            } catch (SocketTimeoutException e) {
-                long duration = System.currentTimeMillis() - attemptStart;
-                Log.w(TAG, "SocketTimeoutException after " + duration + "ms (Attempt " + attempt + ")");
-                postError(callback, "Gemini APIへの接続がタイムアウトしました。通信環境を確認のうえ再送してください。");
-                return null;
-            } catch (JsonSyntaxException e) {
-                long duration = System.currentTimeMillis() - attemptStart;
-                Log.e(TAG, "JsonSyntaxException after " + duration + "ms (Attempt " + attempt + ")", e);
-                postError(callback, "Gemini APIレスポンスの形式が不正です (JSON解析エラー)。");
-                return null;
-            } catch (java.io.IOException e) {
-                long duration = System.currentTimeMillis() - attemptStart;
-                Log.w(TAG, "IOException (" + e.getMessage() + ") after " + duration + "ms");
-                postError(callback, "ネットワーク通信エラーが発生しました。インターネット接続を確認してください。");
-                return null;
+                // If non-transient or retries exhausted, throw out
+                throw e;
             }
         }
         return null;
     }
 
     /**
-     * Accurately classifies HTTP status codes and error bodies into specific user error messages.
+     * Builds typed Content list ensuring strict role alternation rules and user-first turn.
      */
-    private static String classifyErrorMessage(int responseCode, String errBody) {
-        switch (responseCode) {
-            case 400:
-                return "Geminiへのリクエスト形式が不正です (HTTP 400)。";
-            case 401:
-                return "Gemini APIキーが無効、または認証に失敗しました (HTTP 401)。APIキーを確認してください。";
-            case 403:
-                return "Gemini APIへのアクセス権限がありません (HTTP 403)。APIキーの権限を確認してください。";
-            case 404:
-                return "指定されたGeminiモデルまたはエンドポイントが見つかりません (HTTP 404)。";
-            case 429:
-                return "Gemini APIの利用制限（レートリミット）に達しました。しばらく待ってから再送してください (HTTP 429)。";
-            case 500:
-                return "Geminiサーバー内部エラーが発生しました (HTTP 500)。しばらくしてからお試しください。";
-            case 503:
-                return "Geminiサーバーが一時的に混雑しています (HTTP 503)。しばらくしてからもう一度お試しください。";
-            default:
-                return "Gemini API通信エラー (HTTP " + responseCode + ")。";
-        }
-    }
-
-    /**
-     * Builds typed GeminiApiRequest ensuring strict role alternation rules and user-first turn.
-     */
-    private GeminiApiRequest buildGenerateRequest(String systemInstruction,
-                                                 List<ChatMessage> conversationHistory,
-                                                 String newUserMessage) {
-        GeminiApiRequest request = new GeminiApiRequest();
-
-        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
-            request.setSystemInstructionText(systemInstruction.trim());
-        }
-
+    private List<Content> buildContentList(List<ChatMessage> conversationHistory, String newUserMessage) {
+        List<Content> contents = new ArrayList<>();
         String lastRole = null;
         boolean hasFirstUserTurn = false;
 
@@ -362,7 +499,11 @@ public class GeminiClient {
                     continue;
                 }
 
-                request.addContent(new Content(role, text));
+                Content turn = Content.builder()
+                        .role(role)
+                        .parts(Collections.singletonList(Part.fromText(text)))
+                        .build();
+                contents.add(turn);
                 lastRole = role;
             }
         }
@@ -370,21 +511,135 @@ public class GeminiClient {
         // 2. Ensure current user message is appended as the latest user turn
         if (newUserMessage != null && !newUserMessage.trim().isEmpty()) {
             String trimmedNewMsg = newUserMessage.trim();
-            if ("user".equals(lastRole) && !request.getContents().isEmpty()) {
+            if ("user".equals(lastRole) && !contents.isEmpty()) {
                 // If previous turn was user (e.g. retry), update the last turn with the latest message
-                request.getContents().get(request.getContents().size() - 1).setParts(
-                        java.util.Collections.singletonList(new Part(trimmedNewMsg))
-                );
+                Content updatedTurn = Content.builder()
+                        .role("user")
+                        .parts(Collections.singletonList(Part.fromText(trimmedNewMsg)))
+                        .build();
+                contents.set(contents.size() - 1, updatedTurn);
             } else {
-                request.addContent(new Content("user", trimmedNewMsg));
+                Content userTurn = Content.builder()
+                        .role("user")
+                        .parts(Collections.singletonList(Part.fromText(trimmedNewMsg)))
+                        .build();
+                contents.add(userTurn);
             }
         }
 
-        if (request.getContents().isEmpty()) {
-            request.addContent(new Content("user", "こんにちは"));
+        if (contents.isEmpty()) {
+            contents.add(Content.builder()
+                    .role("user")
+                    .parts(Collections.singletonList(Part.fromText("こんにちは")))
+                    .build());
         }
 
-        return request;
+        return contents;
+    }
+
+    /**
+     * Unwraps nested exceptions down to the root cause.
+     */
+    private static Throwable getRootCause(Throwable t) {
+        if (t == null) return new Exception("Unknown");
+        Throwable cause = t;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        return cause;
+    }
+
+    private static int extractStatusCode(Throwable e) {
+        if (e == null) return 0;
+        if (e instanceof ApiException) {
+            return ((ApiException) e).code();
+        }
+        if (e instanceof SocketTimeoutException) return 408;
+
+        String msg = e.getMessage();
+        if (msg != null) {
+            if (msg.contains("400")) return 400;
+            if (msg.contains("401")) return 401;
+            if (msg.contains("403")) return 403;
+            if (msg.contains("404")) return 404;
+            if (msg.contains("429")) return 429;
+            if (msg.contains("500")) return 500;
+            if (msg.contains("503")) return 503;
+            if (msg.contains("502")) return 502;
+            if (msg.contains("504")) return 504;
+        }
+        if (e.getCause() != null && e.getCause() != e) {
+            return extractStatusCode(e.getCause());
+        }
+        return 0;
+    }
+
+    /**
+     * Accurately classifies exceptions into specific user-friendly error messages.
+     * Differentiates network connection, timeout, authentication, rate limit, and API error formats.
+     */
+    private static String classifyExceptionMessage(Throwable e) {
+        if (e == null) return "Gemini API通信エラーが発生しました。";
+
+        Throwable root = getRootCause(e);
+
+        // 1. Check for specific network/transport failures first
+        if (root instanceof UnknownHostException || e instanceof UnknownHostException) {
+            return "インターネットに接続できませんでした（ホスト名の解決に失敗しました）。通信環境を確認してください。";
+        }
+        if (root instanceof ConnectException || e instanceof ConnectException) {
+            return "Geminiサーバーへの接続に失敗しました。ネットワーク接続を確認してください。";
+        }
+        if (root instanceof SSLException || e instanceof SSLException) {
+            return "安全な通信（SSL/TLS）の確立に失敗しました。端末の日時設定やネットワーク環境を確認してください。";
+        }
+        if (root instanceof SocketTimeoutException
+                || (root instanceof InterruptedIOException && root.getMessage() != null && root.getMessage().toLowerCase().contains("timeout"))
+                || (e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout"))) {
+            return "AIからの応答に時間がかかっています（タイムアウト）。通信環境を確認のうえ再送してください。";
+        }
+        if (root instanceof CancellationException || (root.getMessage() != null && root.getMessage().equalsIgnoreCase("Canceled"))) {
+            return "リクエストがキャンセルされました。";
+        }
+        if (root instanceof OutOfMemoryError || e instanceof OutOfMemoryError) {
+            return "端末のメモリが不足しています。アプリを再起動してください。";
+        }
+
+        // 2. Check for ApiException (Google GenAI SDK structured errors)
+        int code = 0;
+        String status = "";
+        if (e instanceof ApiException) {
+            ApiException apiEx = (ApiException) e;
+            code = apiEx.code();
+            status = (apiEx.status() != null) ? apiEx.status() : "";
+        } else {
+            code = extractStatusCode(e);
+        }
+
+        switch (code) {
+            case 400:
+                return "Geminiへのリクエスト形式が不正です (HTTP 400)。";
+            case 401:
+                return "Gemini APIの認証に失敗しました (HTTP 401)。APIキーを確認してください。";
+            case 403:
+                return "Gemini APIへのアクセス権限がありません (HTTP 403)。APIキーの権限を確認してください。";
+            case 404:
+                return "指定されたGeminiモデルまたはエンドポイントが見つかりません (HTTP 404)。";
+            case 429:
+                return "Gemini APIの利用制限（レートリミット）に達しました。しばらく待ってから再送してください (HTTP 429)。";
+            case 500:
+                return "Geminiサーバー内部エラーが発生しました (HTTP 500)。しばらくしてからお試しください。";
+            case 502:
+            case 503:
+            case 504:
+                return "Geminiサーバーが一時的に混雑しています (HTTP " + code + ")。しばらくしてからもう一度お試しください。";
+            default:
+                if (e instanceof GenAiIOException) {
+                    return "通信エラーが発生しました: " + root.getMessage();
+                }
+                String msg = (e.getMessage() != null) ? e.getMessage() : "";
+                return "Gemini APIエラー: " + msg;
+        }
     }
 
     private ConversationMemory parseCompressionJson(String text) {

@@ -5,21 +5,19 @@ import android.util.Log;
 
 import com.example.trigger_timer.ai.model.ConversationMemory;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Manages token threshold estimation, history splitting, and dedicated conversation compression.
- * Leverages Gemini 3.7 Flash's 1M input token capability by relaxing compression limits,
- * preserving natural conversational nuance across long multi-turn sessions.
+ * Simplified compression manager focused solely on executing compression API calls.
+ * Context building and compression decision logic has been moved to ConversationContextManager.
+ *
+ * Responsibilities:
+ * - Format messages into plain text for compression
+ * - Execute compression via GeminiClient
+ * - Validate and return compressed memory
  */
 public class ConversationCompressionManager {
     private static final String TAG = "CompressionManager";
-
-    // Relaxed Thresholds for Gemini 3.7 Flash
-    public static final int COMPRESSION_THRESHOLD_TOKENS = 16000; // Keep up to 16,000 tokens uncompressed
-    public static final int TARGET_RECENT_MESSAGES_COUNT = 16;     // Keep recent 16 messages intact
-    public static final int MIN_MESSAGES_FOR_COMPRESSION = 20;     // Do not compress if fewer than 20 messages
 
     private final Context appContext;
     private final GeminiClient geminiClient;
@@ -30,8 +28,9 @@ public class ConversationCompressionManager {
     private int lastCompressedTokens = 0;
     private double lastReductionRate = 0.0;
 
-    public interface CompressionCheckCallback {
-        void onReady(List<ChatMessage> finalRecentMessages, ConversationMemory currentMemory);
+    public interface CompressionCallback {
+        void onSuccess(ConversationMemory compressedMemory, int originalTokens, int compressedTokens);
+        void onError(String errorMessage);
     }
 
     public ConversationCompressionManager(Context context, GeminiClient geminiClient, MemoryManager memoryManager) {
@@ -41,42 +40,89 @@ public class ConversationCompressionManager {
     }
 
     /**
-     * Estimates token count locally without network latency.
-     * If under threshold (typical case), immediately (0ms) provides recent messages without extra API calls.
-     * Only invokes background compression API if history genuinely exceeds threshold.
+     * Executes compression of the given messages into long-term memory.
+     * Merges with existing memory and enforces memory size limits.
+     *
+     * This method is called asynchronously AFTER a successful chat response,
+     * not during the chat request flow, to prevent double API calls.
+     *
+     * @param apiKey        Gemini API key
+     * @param messagesToCompress Messages to compress (older, non-recent messages)
+     * @param callback      Compression result callback
      */
-    public void prepareContextForSending(String apiKey,
-                                         String systemInstruction,
-                                         List<ChatMessage> pastMessageHistory,
-                                         String newUserMessage,
-                                         CompressionCheckCallback callback) {
+    public void executeCompression(String apiKey,
+                                   List<ChatMessage> messagesToCompress,
+                                   CompressionCallback callback) {
 
-        if (callback == null) return;
-
-        if (pastMessageHistory == null || pastMessageHistory.size() <= MIN_MESSAGES_FOR_COMPRESSION) {
-            // History is under message threshold, keep all recent messages intact
-            List<ChatMessage> recent = extractRecentMessages(pastMessageHistory, TARGET_RECENT_MESSAGES_COUNT);
-            callback.onReady(recent, memoryManager.getMemory());
+        if (messagesToCompress == null || messagesToCompress.isEmpty()) {
+            Log.d(TAG, "No messages to compress, skipping.");
+            if (callback != null) {
+                callback.onError("No messages to compress");
+            }
             return;
         }
 
-        // Local token estimation (0ms, no network roundtrip)
-        int estimatedTokens = estimateTokens(systemInstruction, pastMessageHistory, newUserMessage);
-        Log.d(TAG, "Local estimated tokens: " + estimatedTokens + " (threshold=" + COMPRESSION_THRESHOLD_TOKENS + ")");
+        String olderHistoryText = formatMessagesToPlainText(messagesToCompress);
+        ConversationMemory existingMem = memoryManager.getMemory();
 
-        if (estimatedTokens <= COMPRESSION_THRESHOLD_TOKENS) {
-            // Under threshold, immediately proceed with recent messages and active memory
-            List<ChatMessage> recent = extractRecentMessages(pastMessageHistory, TARGET_RECENT_MESSAGES_COUNT);
-            callback.onReady(recent, memoryManager.getMemory());
-        } else {
-            // Over threshold! Execute compression on older messages
-            Log.d(TAG, "Token threshold exceeded (" + estimatedTokens + " > " + COMPRESSION_THRESHOLD_TOKENS + "). Triggering background conversation auto-compression.");
-            executeCompression(apiKey, pastMessageHistory, callback);
-        }
+        Log.d(TAG, "Starting compression: messages=" + messagesToCompress.size()
+                + ", historyTextLength=" + olderHistoryText.length());
+
+        geminiClient.compressConversation(apiKey, olderHistoryText, existingMem,
+                new GeminiClient.CompressionCallback() {
+                    @Override
+                    public void onSuccess(ConversationMemory compressedMemory, int originalTokens, int compressedTokens) {
+                        // Save compressed memory
+                        memoryManager.saveMemory(compressedMemory);
+
+                        // Enforce memory size limit
+                        memoryManager.trimMemoryIfNeeded(ConversationContextManager.MEMORY_MAX_TOKENS);
+
+                        lastOriginalTokens = originalTokens;
+                        lastCompressedTokens = compressedTokens;
+                        lastReductionRate = (originalTokens > 0)
+                                ? ((double) (originalTokens - compressedTokens) / originalTokens) * 100.0
+                                : 0.0;
+
+                        Log.d(TAG, String.format(
+                                "Compression complete: origTokens=%d, compTokens=%d, reduction=%.1f%%",
+                                originalTokens, compressedTokens, lastReductionRate));
+
+                        if (callback != null) {
+                            callback.onSuccess(compressedMemory, originalTokens, compressedTokens);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String errorMessage) {
+                        Log.w(TAG, "Compression API failed: " + errorMessage);
+                        if (callback != null) {
+                            callback.onError(errorMessage);
+                        }
+                    }
+                });
     }
 
     /**
-     * High accuracy local token estimator for Japanese/English text (approx 1.25 tokens per character/word).
+     * Formats messages into plain text for the compression prompt.
+     * Uses clean context text extraction to avoid sending JSON wrappers.
+     */
+    private String formatMessagesToPlainText(List<ChatMessage> messages) {
+        StringBuilder sb = new StringBuilder();
+        for (ChatMessage m : messages) {
+            if (m == null || m.isError()) continue;
+            String senderName = (m.getSender() == ChatMessage.Sender.USER) ? "User" : "AI";
+            String text = ConversationContextManager.extractCleanContextText(m);
+            if (!text.isEmpty()) {
+                sb.append(senderName).append(": ").append(text).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Estimates token count locally without network latency.
+     * Japanese text: approximately 1.25 tokens per character.
      */
     public static int estimateTokens(String systemInstruction, List<ChatMessage> history, String userMsg) {
         int totalChars = 0;
@@ -90,63 +136,6 @@ public class ConversationCompressionManager {
             }
         }
         return (int) (totalChars * 1.25);
-    }
-
-    private void executeCompression(String apiKey,
-                                    List<ChatMessage> pastMessageHistory,
-                                    CompressionCheckCallback callback) {
-
-        int totalCount = pastMessageHistory.size();
-        int splitIndex = Math.max(0, totalCount - TARGET_RECENT_MESSAGES_COUNT);
-
-        List<ChatMessage> olderMessages = new ArrayList<>(pastMessageHistory.subList(0, splitIndex));
-        List<ChatMessage> recentMessages = new ArrayList<>(pastMessageHistory.subList(splitIndex, totalCount));
-
-        String olderHistoryText = formatMessagesToPlainText(olderMessages);
-        ConversationMemory existingMem = memoryManager.getMemory();
-
-        geminiClient.compressConversation(apiKey, olderHistoryText, existingMem, new GeminiClient.CompressionCallback() {
-            @Override
-            public void onSuccess(ConversationMemory compressedMemory, int originalTokens, int compressedTokens) {
-                // Update long-term memory
-                memoryManager.saveMemory(compressedMemory);
-
-                lastOriginalTokens = originalTokens;
-                lastCompressedTokens = compressedTokens;
-                lastReductionRate = (originalTokens > 0)
-                        ? ((double) (originalTokens - compressedTokens) / originalTokens) * 100.0
-                        : 0.0;
-
-                Log.d(TAG, String.format("Compression stats: origTokens=%d, compTokens=%d, reduction=%.1f%%",
-                        originalTokens, compressedTokens, lastReductionRate));
-
-                callback.onReady(recentMessages, compressedMemory);
-            }
-
-            @Override
-            public void onError(String errorMessage) {
-                Log.w(TAG, "Compression API failed (" + errorMessage + "). Falling back to existing memory without crashing.");
-                callback.onReady(recentMessages, memoryManager.getMemory());
-            }
-        });
-    }
-
-    private List<ChatMessage> extractRecentMessages(List<ChatMessage> history, int maxRecentCount) {
-        if (history == null || history.isEmpty()) {
-            return new ArrayList<>();
-        }
-        int start = Math.max(0, history.size() - maxRecentCount);
-        return new ArrayList<>(history.subList(start, history.size()));
-    }
-
-    private String formatMessagesToPlainText(List<ChatMessage> messages) {
-        StringBuilder sb = new StringBuilder();
-        for (ChatMessage m : messages) {
-            if (m.isError()) continue;
-            String senderName = (m.getSender() == ChatMessage.Sender.USER) ? "User" : "AI";
-            sb.append(senderName).append(": ").append(m.getText()).append("\n");
-        }
-        return sb.toString();
     }
 
     public int getLastOriginalTokens() {

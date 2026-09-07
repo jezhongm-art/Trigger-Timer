@@ -48,12 +48,12 @@ public class TriggerManager {
 
     private MediaSessionCompat mediaSession;
     private AudioManager audioManager;
-    private VolumeObserver volumeObserver;
     private VolumeChangeReceiver volumeReceiver;
     private android.media.AudioTrack silentAudioTrack;
     private Object audioFocusRequest;
     private int previousVolume = -1;
     private long lastEventTime = 0;
+    private Runnable pendingRestoreRunnable = null;
 
     private boolean isObserving = false;
     private final AtomicBoolean isSuppressed = new AtomicBoolean(false);
@@ -180,7 +180,6 @@ public class TriggerManager {
         requestAudioFocus();
         startSilentAudioTrack();
         setupMediaSession();
-        setupContentObserver();
         setupBroadcastReceiver();
 
         // Initial volume check and anchor setup
@@ -200,7 +199,6 @@ public class TriggerManager {
         releaseMediaSession();
         stopSilentAudioTrack();
         abandonAudioFocus();
-        releaseContentObserver();
         releaseBroadcastReceiver();
     }
 
@@ -226,8 +224,13 @@ public class TriggerManager {
             targetVol = 1;
         }
 
+        if (pendingRestoreRunnable != null) {
+            mainHandler.removeCallbacks(pendingRestoreRunnable);
+            pendingRestoreRunnable = null;
+        }
+
         final int finalTarget = targetVol;
-        mainHandler.postDelayed(() -> {
+        pendingRestoreRunnable = () -> {
             try {
                 int current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
                 if (current != finalTarget) {
@@ -240,8 +243,11 @@ public class TriggerManager {
             } catch (Exception e) {
                 Log.e(TAG, "Error restoring fixed volume", e);
                 suppressSystemVolumeChanges(false);
+            } finally {
+                pendingRestoreRunnable = null;
             }
-        }, 100);
+        };
+        mainHandler.postDelayed(pendingRestoreRunnable, 100);
     }
 
     /**
@@ -345,30 +351,6 @@ public class TriggerManager {
             }
         } catch (Exception e) {
             Log.e(TAG, "Error releasing MediaSessionCompat", e);
-        }
-    }
-
-    private void setupContentObserver() {
-        if (volumeObserver == null) {
-            volumeObserver = new VolumeObserver(mainHandler);
-            appContext.getContentResolver().registerContentObserver(
-                    Settings.System.CONTENT_URI,
-                    true,
-                    volumeObserver
-            );
-            Log.d(TAG, "Volume ContentObserver registered");
-        }
-    }
-
-    private void releaseContentObserver() {
-        if (volumeObserver != null) {
-            try {
-                appContext.getContentResolver().unregisterContentObserver(volumeObserver);
-                volumeObserver = null;
-                Log.d(TAG, "Volume ContentObserver unregistered");
-            } catch (Exception e) {
-                Log.e(TAG, "Error unregistering ContentObserver", e);
-            }
         }
     }
 
@@ -561,20 +543,6 @@ public class TriggerManager {
         volumeUpCount.set(0);
         volumeDownCount.set(0);
         lastEvent = null;
-    }
-
-    private class VolumeObserver extends ContentObserver {
-        VolumeObserver(Handler handler) {
-            super(handler);
-        }
-
-        @Override
-        public void onChange(boolean selfChange) {
-            super.onChange(selfChange);
-            if (audioManager == null) return;
-            int currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-            processVolumeChange(currentVolume, TriggerEvent.SourceType.CONTENT_OBSERVER_VOLUME);
-        }
     }
 
     private class VolumeChangeReceiver extends BroadcastReceiver {

@@ -9,10 +9,12 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Repository for persistent storage and retrieval of complete chat message history.
- * Serves as the Single Source of Truth for the UI chat logs.
+ * Performs all heavy JSON serialization and disk I/O asynchronously off the Main Thread.
  */
 public class ChatHistoryRepository {
     private static final String TAG = "ChatHistoryRepository";
@@ -21,6 +23,7 @@ public class ChatHistoryRepository {
 
     private static ChatHistoryRepository instance;
     private final SharedPreferences preferences;
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
 
     private ChatHistoryRepository(Context context) {
         this.preferences = context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
@@ -34,26 +37,31 @@ public class ChatHistoryRepository {
     }
 
     /**
-     * Persists the entire list of chat messages to SharedPreferences immediately.
+     * Persists the entire list of chat messages asynchronously to prevent blocking the Main Thread.
      */
-    public synchronized void saveHistory(List<ChatMessage> messages) {
+    public void saveHistory(List<ChatMessage> messages) {
         if (messages == null) {
             clearHistory();
             return;
         }
 
-        try {
-            JSONArray arr = new JSONArray();
-            for (ChatMessage msg : messages) {
-                if (msg != null) {
-                    arr.put(msg.toJsonObject());
+        // Take immutable snapshot of list for background serialization
+        final List<ChatMessage> snapshot = new ArrayList<>(messages);
+
+        ioExecutor.execute(() -> {
+            try {
+                JSONArray arr = new JSONArray();
+                for (ChatMessage msg : snapshot) {
+                    if (msg != null) {
+                        arr.put(msg.toJsonObject());
+                    }
                 }
+                preferences.edit().putString(KEY_CHAT_MESSAGES_JSON, arr.toString()).apply();
+                Log.d(TAG, "Chat history saved asynchronously (count=" + snapshot.size() + ").");
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to save chat history to SharedPreferences", e);
             }
-            preferences.edit().putString(KEY_CHAT_MESSAGES_JSON, arr.toString()).commit();
-            Log.d(TAG, "Chat history saved successfully (count=" + messages.size() + ").");
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to save chat history to SharedPreferences", e);
-        }
+        });
     }
 
     /**
@@ -85,10 +93,12 @@ public class ChatHistoryRepository {
     }
 
     /**
-     * Clears all persisted chat messages.
+     * Clears all persisted chat messages asynchronously.
      */
-    public synchronized void clearHistory() {
-        preferences.edit().remove(KEY_CHAT_MESSAGES_JSON).commit();
-        Log.d(TAG, "Chat history cleared from SharedPreferences.");
+    public void clearHistory() {
+        ioExecutor.execute(() -> {
+            preferences.edit().remove(KEY_CHAT_MESSAGES_JSON).apply();
+            Log.d(TAG, "Chat history cleared from SharedPreferences.");
+        });
     }
 }
