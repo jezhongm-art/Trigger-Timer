@@ -1,13 +1,16 @@
 package com.example.trigger_timer.ai;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import com.example.trigger_timer.manager.GeminiKeyManager;
+import com.example.trigger_timer.model.ApiKeyEntry;
+import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.ai.model.ConversationMemory;
 import com.google.genai.Client;
 import com.google.genai.errors.ApiException;
-import com.google.genai.errors.ClientException;
 import com.google.genai.errors.GenAiIOException;
 import com.google.genai.errors.ServerException;
 import com.google.genai.types.ClientOptions;
@@ -18,17 +21,21 @@ import com.google.genai.types.HttpOptions;
 import com.google.genai.types.Part;
 import com.google.genai.types.ThinkingConfig;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -38,16 +45,12 @@ import javax.net.ssl.SSLException;
 import okhttp3.OkHttpClient;
 
 /**
- * Modern async client for Google Gemini API powered by the official Google GenAI SDK (`com.google.genai:google-genai`).
- * Targeted to `gemini-3.8-flash`.
- *
- * Conforms strictly to Gemini 3.8 Flash specifications:
- * - Uses `thinking_level` ("low") for responsive conversational reasoning.
- * - Removes deprecated parameters: temperature, top_p, top_k, candidate_count, thinking_budget.
- * - Sets millisecond-based timeout correctly to prevent premature socket cancellation.
- * - Injects custom OkHttpClient with robust connect/read/write/call timeouts.
- * - Accurately classifies exceptions into granular user-facing errors (never masking as generic network error).
- * - Centralizes retry logic for transient errors (HTTP 503 / timeout) without redundant loops.
+ * Robust Gemini 3.8 Flash Client with Google GenAI SDK:
+ * - Supports multiple API keys with thread-safe auto-rotation on 429 / Quota Exhaustion
+ * - Caches SDK Client instances per API key to prevent memory leaks and overhead
+ * - Differentiates 429 (rotatable) from 400, 401, 403, and network errors (non-rotatable)
+ * - Centralizes transient retry (HTTP 503 / timeout) per key
+ * - Strictly guarantees bounded retries up to the number of registered & enabled keys
  */
 public class GeminiClient {
     private static final String TAG = "GeminiClient";
@@ -60,14 +63,15 @@ public class GeminiClient {
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Map<String, Client> clientCache = new ConcurrentHashMap<>();
 
-    private Client genAiClient;
-    private String currentApiKey;
+    private GeminiKeyManager keyManager;
 
     public interface GeminiCallback {
         void onSuccess(String responseText);
         void onError(String errorMessage);
         default void onRetry(int attempt, int maxRetries, long delayMs) {}
+        default void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {}
     }
 
     public interface TestConnectionCallback {
@@ -80,21 +84,35 @@ public class GeminiClient {
         void onError(String errorMessage);
     }
 
+    @FunctionalInterface
+    private interface ContentCallable {
+        GenerateContentResponse call(Client client, String rawKey) throws Exception;
+    }
+
+    public GeminiClient(Context context) {
+        if (context != null) {
+            this.keyManager = GeminiKeyManager.getInstance(context);
+        }
+    }
+
     public GeminiClient() {
+        // Fallback default constructor
+    }
+
+    public void setKeyManager(GeminiKeyManager keyManager) {
+        this.keyManager = keyManager;
     }
 
     /**
-     * Obtains or recreates the Google GenAI SDK Client instance when the API key changes.
-     * Configures custom OkHttpClient with appropriate network timeouts.
+     * Obtains or creates a cached Google GenAI SDK Client instance for the specified API key.
      */
-    private synchronized Client getOrInitClient(String apiKey) {
+    private Client getOrInitClient(String apiKey) {
         if (apiKey == null || apiKey.trim().isEmpty()) {
             return null;
         }
         String cleanKey = apiKey.trim();
-        if (genAiClient == null || !cleanKey.equals(currentApiKey)) {
-            Log.d(TAG, "Initializing Google GenAI SDK Client with updated API key.");
-            this.currentApiKey = cleanKey;
+        return clientCache.computeIfAbsent(cleanKey, k -> {
+            Log.d(TAG, "Initializing Google GenAI SDK Client for key hash=" + k.hashCode());
 
             OkHttpClient customHttpClient = new OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
@@ -112,17 +130,16 @@ public class GeminiClient {
                     .timeout(TIMEOUT_MILLIS) // SDK applies this in milliseconds
                     .build();
 
-            this.genAiClient = Client.builder()
-                    .apiKey(cleanKey)
+            return Client.builder()
+                    .apiKey(k)
                     .httpOptions(httpOptions)
                     .clientOptions(clientOptions)
                     .build();
-        }
-        return genAiClient;
+        });
     }
 
     /**
-     * Executes a minimal connection test to verify API key, model, and connectivity.
+     * Minimal connection test for an arbitrary raw API key (for verification before saving).
      */
     public void testConnection(String apiKey, TestConnectionCallback callback) {
         if (apiKey == null || apiKey.trim().isEmpty()) {
@@ -182,235 +199,200 @@ public class GeminiClient {
     }
 
     /**
-     * Sends a normal conversational chat request to Gemini 3.8 Flash (plain text response).
+     * Sends a conversational chat request to Gemini 3.8 Flash with automatic multi-key rotation on 429.
+     */
+    public void generateChatContent(String systemInstruction,
+                                    List<ChatMessage> conversationHistory,
+                                    String newUserMessage,
+                                    GeminiCallback callback) {
+
+        List<Content> contents = buildContentList(conversationHistory, newUserMessage);
+
+        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
+                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
+
+        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+            configBuilder.systemInstruction(
+                    Content.fromParts(Part.fromText(systemInstruction.trim()))
+            );
+        }
+
+        GenerateContentConfig config = configBuilder.build();
+        int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
+        boolean hasRecipe = (systemInstruction != null && systemInstruction.contains("参照中のトレーニングレシピ"));
+
+        executeWithRotation(
+                "chat",
+                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                callback,
+                System.currentTimeMillis(),
+                estTokens,
+                hasRecipe,
+                contents.size()
+        );
+    }
+
+    /**
+     * Backward-compatible overload for generateChatContent.
      */
     public void generateChatContent(String apiKey,
                                     String systemInstruction,
                                     List<ChatMessage> conversationHistory,
                                     String newUserMessage,
                                     GeminiCallback callback) {
-
-        if (apiKey == null || apiKey.trim().isEmpty()) {
-            postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。");
-            return;
-        }
-
-        executor.execute(() -> {
-            long startTime = System.currentTimeMillis();
-            List<Content> contents = null;
-            try {
-                Client client = getOrInitClient(apiKey);
-                if (client == null) {
-                    postError(callback, "Gemini Clientの初期化に失敗しました。");
-                    return;
-                }
-
-                contents = buildContentList(conversationHistory, newUserMessage);
-
-                GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
-                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
-
-                if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
-                    configBuilder.systemInstruction(
-                            Content.fromParts(Part.fromText(systemInstruction.trim()))
-                    );
-                }
-
-                GenerateContentConfig config = configBuilder.build();
-
-                int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
-                boolean hasRecipe = (systemInstruction != null && systemInstruction.contains("参照中のトレーニングレシピ"));
-
-                Log.i(TAG, String.format(
-                        "[Gemini] request_start: model=%s, historyCount=%d, contextTokensEst=%d, hasRecipeContext=%b, chatApiCalls=1",
-                        GEMINI_MODEL, contents.size(), estTokens, hasRecipe));
-
-                GenerateContentResponse response = executeWithRetry(client, GEMINI_MODEL, contents, config, callback);
-                long durationMs = System.currentTimeMillis() - startTime;
-
-                if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
-                    String aiText = response.text().trim();
-                    Log.i(TAG, String.format("[Gemini] response_success: elapsedMs=%d, responseLength=%d",
-                            durationMs, aiText.length()));
-                    postSuccess(callback, aiText);
-                } else {
-                    Log.w(TAG, String.format("[Gemini] request_empty_response: elapsedMs=%d", durationMs));
-                    postError(callback, "AIの応答を処理できませんでした（空の応答）。");
-                }
-
-            } catch (Exception e) {
-                long durationMs = System.currentTimeMillis() - startTime;
-                int code = extractStatusCode(e);
-                Throwable root = getRootCause(e);
-                int count = (contents != null) ? contents.size() : 0;
-                Log.e(TAG, String.format(
-                        "[Gemini] request_failure: exception=%s, message=%s, rootCause=%s (%s), elapsedMs=%d, statusCode=%d, historyCount=%d",
-                        e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage(), durationMs, code, count), e);
-                postError(callback, classifyExceptionMessage(e));
-            }
-        });
+        generateChatContent(systemInstruction, conversationHistory, newUserMessage, callback);
     }
 
     /**
-     * Sends a recipe generation request to Gemini 3.8 Flash using Structured Output JSON.
+     * Sends a recipe generation request with Structured Output JSON and automatic multi-key rotation on 429.
      */
-    public void generateRecipeContent(String apiKey,
-                                      String recipeSystemInstruction,
+    public void generateRecipeContent(String systemInstruction,
                                       List<ChatMessage> conversationHistory,
                                       String newUserMessage,
                                       GeminiCallback callback) {
 
-        if (apiKey == null || apiKey.trim().isEmpty()) {
+        List<Content> contents = buildContentList(conversationHistory, newUserMessage);
+
+        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
+                .responseMimeType("application/json")
+                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
+
+        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+            configBuilder.systemInstruction(
+                    Content.fromParts(Part.fromText(systemInstruction.trim()))
+            );
+        }
+
+        GenerateContentConfig config = configBuilder.build();
+        int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
+
+        executeWithRotation(
+                "recipe",
+                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                callback,
+                System.currentTimeMillis(),
+                estTokens,
+                true,
+                contents.size()
+        );
+    }
+
+    /**
+     * Backward-compatible overload for generateRecipeContent.
+     */
+    public void generateRecipeContent(String apiKey,
+                                      String systemInstruction,
+                                      List<ChatMessage> conversationHistory,
+                                      String newUserMessage,
+                                      GeminiCallback callback) {
+        generateRecipeContent(systemInstruction, conversationHistory, newUserMessage, callback);
+    }
+
+    /**
+     * Core execution pipeline with automatic API key rotation on 429 / Quota Exhaustion.
+     */
+    private void executeWithRotation(String operationName,
+                                    ContentCallable callable,
+                                    GeminiCallback callback,
+                                    long startTime,
+                                    int estTokens,
+                                    boolean hasRecipeContext,
+                                    int historyCount) {
+
+        if (keyManager == null || !keyManager.hasValidKey()) {
             postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。");
             return;
         }
 
         executor.execute(() -> {
-            long startTime = System.currentTimeMillis();
-            List<Content> contents = null;
-            try {
-                Client client = getOrInitClient(apiKey);
-                if (client == null) {
-                    postError(callback, "Gemini Clientの初期化に失敗しました。");
-                    return;
+            Set<String> triedKeyIds = new HashSet<>();
+            int availableKeyCount = keyManager.getEnabledKeyCount();
+            ApiKeyEntry currentKey = keyManager.getActiveKeyEntry();
+
+            while (currentKey != null && triedKeyIds.size() < availableKeyCount) {
+                triedKeyIds.add(currentKey.getId());
+                int keyIndex = keyManager.getKeyIndex(currentKey.getId());
+                String rawKey = keyManager.getOrDecryptKey(currentKey);
+
+                if (rawKey == null || rawKey.trim().isEmpty()) {
+                    currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIds);
+                    continue;
                 }
 
-                contents = buildContentList(conversationHistory, newUserMessage);
-
-                GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
-                        .responseMimeType("application/json")
-                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
-
-                if (recipeSystemInstruction != null && !recipeSystemInstruction.trim().isEmpty()) {
-                    configBuilder.systemInstruction(
-                            Content.fromParts(Part.fromText(recipeSystemInstruction.trim()))
-                    );
-                }
-
-                GenerateContentConfig config = configBuilder.build();
-
-                int estTokens = ConversationCompressionManager.estimateTokens(recipeSystemInstruction, conversationHistory, newUserMessage);
                 Log.i(TAG, String.format(
-                        "[Gemini] recipe_request_start: model=%s, historyCount=%d, contextTokensEst=%d",
-                        GEMINI_MODEL, contents.size(), estTokens));
+                        "[GeminiKeyManager] requestStart activeKeyIndex=%d availableKeyCount=%d (model=%s, historyCount=%d, tokensEst=%d, recipe=%b, op=%s)",
+                        keyIndex, availableKeyCount, GEMINI_MODEL, historyCount, estTokens, hasRecipeContext, operationName));
 
-                GenerateContentResponse response = executeWithRetry(client, GEMINI_MODEL, contents, config, callback);
-                long durationMs = System.currentTimeMillis() - startTime;
-
-                if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
-                    String jsonText = response.text().trim();
-                    Log.i(TAG, String.format("[Gemini] recipe_response_success: elapsedMs=%d, responseLength=%d",
-                            durationMs, jsonText.length()));
-                    postSuccess(callback, jsonText);
-                } else {
-                    Log.w(TAG, String.format("[Gemini] recipe_empty_response: elapsedMs=%d", durationMs));
-                    postError(callback, "レシピの自動生成に失敗しました（空のレスポンス）。");
+                Client client = getOrInitClient(rawKey);
+                if (client == null) {
+                    currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIds);
+                    continue;
                 }
 
-            } catch (Exception e) {
-                long durationMs = System.currentTimeMillis() - startTime;
-                int code = extractStatusCode(e);
-                Throwable root = getRootCause(e);
-                int count = (contents != null) ? contents.size() : 0;
-                Log.e(TAG, String.format(
-                        "[Gemini] recipe_request_failure: exception=%s, message=%s, rootCause=%s (%s), elapsedMs=%d, statusCode=%d, historyCount=%d",
-                        e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage(), durationMs, code, count), e);
-                postError(callback, classifyExceptionMessage(e));
-            }
-        });
-    }
+                try {
+                    GenerateContentResponse response = callable.call(client, rawKey);
+                    long durationMs = System.currentTimeMillis() - startTime;
 
-    /**
-     * Executes a conversation compression request to summarize older conversations into long-term memory.
-     */
-    public void compressConversation(String apiKey,
-                                     String historyToCompressText,
-                                     ConversationMemory existingMemory,
-                                     CompressionCallback callback) {
+                    if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
+                        String aiText = response.text().trim();
+                        keyManager.onKeySuccess(currentKey.getId());
+                        Log.i(TAG, String.format(
+                                "[Gemini] response_success: elapsedMs=%d, responseLength=%d, keyIndex=%d",
+                                durationMs, aiText.length(), keyIndex));
+                        postSuccess(callback, aiText);
+                        return;
+                    } else {
+                        Log.w(TAG, String.format("[Gemini] request_empty_response: elapsedMs=%d, keyIndex=%d", durationMs, keyIndex));
+                        postError(callback, "AIの応答を処理できませんでした（空の応答）。");
+                        return;
+                    }
 
-        if (apiKey == null || apiKey.trim().isEmpty()) {
-            if (callback != null) callback.onError("API key not set");
-            return;
-        }
+                } catch (Exception e) {
+                    long durationMs = System.currentTimeMillis() - startTime;
+                    int code = extractStatusCode(e);
+                    Throwable root = getRootCause(e);
 
-        executor.execute(() -> {
-            long startTime = System.currentTimeMillis();
-            String compressionSystemInstruction =
-                    "あなたは会話コンテキストの圧縮・要約エキスパートです。\n" +
-                    "過去の対話履歴から、今後のトレーニング対話に必要な長期的な情報（ユーザーの目標、好み、重要方針、決定事項）を抽出し、指定のJSON形式で出力してください。\n\n" +
-                    "【ルール】\n" +
-                    "1. アプリ側で管理されている生データ（種目名やセット数などのレシピ生データ）を要約にコピーしないでください。会話から判明したユーザーの『目標』『好み』『重要方針』に集中してください。\n" +
-                    "2. 一時的な雑談は除外し、必要最小限の文字数で簡潔にまとめてください。\n" +
-                    "3. 出力は必ず以下のJSON形式（Markdownのコードブロックなし、プレーンなJSON）のみを出力してください。\n\n" +
-                    "{\n" +
-                    "  \"summary\": \"全体的なトレーニング方針や対話の要約（50〜100文字程度）\",\n" +
-                    "  \"preferences\": [\"好みの傾向1\", \"好みの傾向2\"],\n" +
-                    "  \"goals\": [\"目標1\", \"目標2\"],\n" +
-                    "  \"decisions\": [\"決定事項1\"]\n" +
-                    "}";
+                    // Check if error is 429 / Rate Limit / Quota Exhaustion (Rotatable)
+                    if (isRateLimitOrQuotaExhausted(e)) {
+                        long retryAfterMs = GeminiKeyManager.parseRetryAfterMs(e.getMessage());
+                        keyManager.markRateLimited(currentKey.getId(), retryAfterMs);
 
-            StringBuilder userContent = new StringBuilder();
-            if (existingMemory != null && !existingMemory.isEmpty()) {
-                userContent.append("■ 既存の長期記憶:\n").append(existingMemory.toPromptContextText()).append("\n\n");
-            }
-            userContent.append("■ 今回圧縮対象の会話履歴:\n").append(historyToCompressText);
+                        ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIds);
+                        if (nextKey != null) {
+                            int nextIndex = keyManager.getKeyIndex(nextKey.getId());
+                            Log.i(TAG, String.format(
+                                    "[GeminiKeyManager] retry keyIndex=%d (rotated from=%d)", nextIndex, keyIndex));
 
-            try {
-                Client client = getOrInitClient(apiKey);
-                if (client == null) {
-                    if (callback != null) callback.onError("Client initialization failed");
+                            final String oldName = currentKey.getName();
+                            final String newName = nextKey.getName();
+                            mainHandler.post(() -> {
+                                if (callback != null) {
+                                    callback.onKeyRotated(oldName, newName, nextIndex, availableKeyCount);
+                                }
+                            });
+
+                            currentKey = nextKey;
+                            continue; // Retry with the next key!
+                        } else {
+                            // All registered enabled keys exhausted!
+                            Log.e(TAG, String.format(
+                                    "[GeminiKeyManager] All %d available API keys exhausted with rate limits (429/quota).",
+                                    availableKeyCount));
+                            postError(callback, "登録されているすべてのGemini APIキーで利用制限（レートリミット: 429）が発生しました。しばらく待ってから再度お試しいただくか、新しいAPIキーを追加してください。");
+                            return;
+                        }
+                    }
+
+                    // If NOT 429: do NOT rotate! Log and return classified error immediately
+                    Log.e(TAG, String.format(
+                            "[Gemini] request_failure: exception=%s, message=%s, rootCause=%s (%s), elapsedMs=%d, statusCode=%d, keyIndex=%d",
+                            e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage(), durationMs, code, keyIndex), e);
+                    postError(callback, classifyExceptionMessage(e));
                     return;
                 }
-
-                Content promptContent = Content.builder()
-                        .role("user")
-                        .parts(Collections.singletonList(Part.fromText(userContent.toString())))
-                        .build();
-
-                GenerateContentConfig config = GenerateContentConfig.builder()
-                        .responseMimeType("application/json")
-                        .systemInstruction(Content.fromParts(Part.fromText(compressionSystemInstruction)))
-                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
-                        .build();
-
-                Log.i(TAG, "[Gemini] compression_request_start: origLength=" + historyToCompressText.length());
-
-                GenerateContentResponse response = executeWithRetry(
-                        client,
-                        GEMINI_MODEL,
-                        Collections.singletonList(promptContent),
-                        config,
-                        null
-                );
-
-                long durationMs = System.currentTimeMillis() - startTime;
-
-                if (response != null && response.text() != null) {
-                    String aiText = response.text().trim();
-                    ConversationMemory parsedMemory = parseCompressionJson(aiText);
-
-                    int origTokens = (int) (historyToCompressText.length() * 1.25);
-                    int compTokens = (int) (parsedMemory.toPromptContextText().length() * 1.25);
-                    Log.i(TAG, String.format("[Gemini] compression_success: elapsedMs=%d, origTokens~%d, compTokens~%d",
-                            durationMs, origTokens, compTokens));
-
-                    if (callback != null) {
-                        mainHandler.post(() -> callback.onSuccess(parsedMemory, origTokens, compTokens));
-                    }
-                } else {
-                    Log.w(TAG, "[Gemini] compression_empty_response: elapsedMs=" + durationMs);
-                    if (callback != null) {
-                        mainHandler.post(() -> callback.onError("Compression response was empty"));
-                    }
-                }
-
-            } catch (Exception e) {
-                long durationMs = System.currentTimeMillis() - startTime;
-                Log.e(TAG, "[Gemini] compression_failure: elapsedMs=" + durationMs + ", " + e.getMessage(), e);
-                if (callback != null) {
-                    mainHandler.post(() -> callback.onError(classifyExceptionMessage(e)));
-                }
             }
+
+            postError(callback, "利用可能な有効なGemini APIキーがありません。設定を確認してください。");
         });
     }
 
@@ -458,7 +440,7 @@ public class GeminiClient {
                     continue;
                 }
 
-                // If non-transient or retries exhausted, throw out
+                // If non-transient or retries exhausted, rethrow out to rotation pipeline
                 throw e;
             }
         }
@@ -466,64 +448,194 @@ public class GeminiClient {
     }
 
     /**
-     * Builds typed Content list ensuring strict role alternation rules and user-first turn.
+     * Compression request with automatic key rotation on 429.
      */
-    private List<Content> buildContentList(List<ChatMessage> conversationHistory, String newUserMessage) {
-        List<Content> contents = new ArrayList<>();
-        String lastRole = null;
-        boolean hasFirstUserTurn = false;
+    public void compressConversation(ConversationMemory existingMemory,
+                                     String historyToCompressText,
+                                     CompressionCallback callback) {
 
-        // 1. Add valid historical turns (must start with user turn)
-        if (conversationHistory != null) {
-            for (int i = 0; i < conversationHistory.size(); i++) {
-                ChatMessage msg = conversationHistory.get(i);
-                if (msg == null || msg.isError() || msg.getSender() == ChatMessage.Sender.SYSTEM) {
-                    continue;
-                }
+        if (keyManager == null || !keyManager.hasValidKey()) {
+            if (callback != null) callback.onError("API key not configured");
+            return;
+        }
 
-                String text = msg.getText() != null ? msg.getText().trim() : "";
-                if (text.isEmpty()) continue;
+        String compressionSystemInstruction =
+                "あなたは会話コンテキストの圧縮・要約エキスパートです。\n" +
+                "過去の対話履歴から、今後のトレーニング対話に必要な長期的な情報（ユーザーの目標、好み、重要方針、決定事項）を抽出し、指定のJSON形式で出力してください。\n\n" +
+                "【ルール】\n" +
+                "1. アプリ側で管理されている生データ（種目名やセット数などのレシピ生データ）を要約にコピーしないでください。会話から判明したユーザーの『目標』『好み』『重要方針』に集中してください。\n" +
+                "2. 一時的な雑談は除外し、必要最小限の文字数で簡潔にまとめてください。\n" +
+                "3. 出力は必ず以下のJSON形式（Markdownのコードブロックなし、プレーンなJSON）のみを出力してください。\n\n" +
+                "{\n" +
+                "  \"summary\": \"全体的なトレーニング方針や対話の要約（50〜100文字程度）\",\n" +
+                "  \"preferences\": [\"好みの傾向1\", \"好みの傾向2\"],\n" +
+                "  \"goals\": [\"目標1\", \"目標2\"],\n" +
+                "  \"decisions\": [\"決定事項1\"]\n" +
+                "}";
 
-                String role = (msg.getSender() == ChatMessage.Sender.USER) ? "user" : "model";
+        StringBuilder userContent = new StringBuilder();
+        if (existingMemory != null && !existingMemory.isEmpty()) {
+            userContent.append("■ 既存の長期記憶:\n").append(existingMemory.toPromptContextText()).append("\n\n");
+        }
+        userContent.append("■ 今回圧縮対象の会話履歴:\n").append(historyToCompressText);
 
-                // Gemini API constraint: The first content turn MUST be "user"
-                if (!hasFirstUserTurn) {
-                    if (!"user".equals(role)) {
-                        continue; // Skip leading model turns (e.g. initial welcome message)
+        Content promptContent = Content.builder()
+                .role("user")
+                .parts(Collections.singletonList(Part.fromText(userContent.toString())))
+                .build();
+
+        GenerateContentConfig config = GenerateContentConfig.builder()
+                .responseMimeType("application/json")
+                .systemInstruction(Content.fromParts(Part.fromText(compressionSystemInstruction)))
+                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
+                .build();
+
+        executeWithRotation(
+                "compression",
+                (client, rawKey) -> client.models.generateContent(
+                        GEMINI_MODEL,
+                        Collections.singletonList(promptContent),
+                        config
+                ),
+                new GeminiCallback() {
+                    @Override
+                    public void onSuccess(String responseText) {
+                        ConversationMemory parsedMemory = parseCompressionJson(responseText);
+                        int origTokens = (int) (historyToCompressText.length() * 0.75);
+                        int compTokens = (parsedMemory != null) ? (int) (parsedMemory.toPromptContextText().length() * 0.75) : 0;
+                        if (callback != null) {
+                            callback.onSuccess(parsedMemory, origTokens, compTokens);
+                        }
                     }
-                    hasFirstUserTurn = true;
-                }
 
-                // Strict turn alternation: role must alternate
-                if (role.equals(lastRole)) {
-                    continue;
-                }
+                    @Override
+                    public void onError(String errorMessage) {
+                        if (callback != null) {
+                            callback.onError(errorMessage);
+                        }
+                    }
+                },
+                System.currentTimeMillis(),
+                (int) (historyToCompressText.length() * 0.75),
+                false,
+                1
+        );
+    }
 
-                Content turn = Content.builder()
-                        .role(role)
-                        .parts(Collections.singletonList(Part.fromText(text)))
-                        .build();
-                contents.add(turn);
-                lastRole = role;
+    /**
+     * Backward-compatible overload for compressConversation.
+     */
+    public void compressConversation(String apiKey,
+                                     ConversationMemory existingMemory,
+                                     String historyToCompressText,
+                                     CompressionCallback callback) {
+        compressConversation(existingMemory, historyToCompressText, callback);
+    }
+
+    public void compressConversation(String apiKey,
+                                     String historyToCompressText,
+                                     ConversationMemory existingMemory,
+                                     CompressionCallback callback) {
+        compressConversation(existingMemory, historyToCompressText, callback);
+    }
+
+    /**
+     * Accurately determines if an exception indicates 429, RESOURCE_EXHAUSTED, or Quota Exhaustion.
+     * Guarantees that 400, 401, 403, 404, or network disconnections are NEVER misclassified as rotatable.
+     */
+    public static boolean isRateLimitOrQuotaExhausted(Throwable e) {
+        if (e == null) return false;
+
+        if (e instanceof ApiException) {
+            ApiException apiEx = (ApiException) e;
+            if (apiEx.code() == 429) return true;
+            String status = apiEx.status();
+            if (status != null && status.equalsIgnoreCase("RESOURCE_EXHAUSTED")) return true;
+            String msg = apiEx.message();
+            if (msg != null) {
+                String lower = msg.toLowerCase();
+                if (lower.contains("resource_exhausted") || lower.contains("quota exceeded")
+                        || lower.contains("rate limit") || lower.contains("too many requests")) {
+                    return true;
+                }
             }
         }
 
-        // 2. Ensure current user message is appended as the latest user turn
+        int code = extractStatusCode(e);
+        if (code == 429) return true;
+
+        Throwable root = getRootCause(e);
+        if (root != null && root != e) {
+            if (root instanceof ApiException) {
+                return isRateLimitOrQuotaExhausted(root);
+            }
+            String rootMsg = root.getMessage();
+            if (rootMsg != null) {
+                String lower = rootMsg.toLowerCase();
+                if (lower.contains("429") || lower.contains("resource_exhausted")
+                        || lower.contains("quota exceeded") || lower.contains("rate limit")
+                        || lower.contains("too many requests")) {
+                    return true;
+                }
+            }
+        }
+
+        String msg = e.getMessage();
+        if (msg != null) {
+            String lower = msg.toLowerCase();
+            if (lower.contains("429") || lower.contains("resource_exhausted")
+                    || lower.contains("quota exceeded") || lower.contains("rate limit")
+                    || lower.contains("too many requests")) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<Content> buildContentList(List<ChatMessage> history, String newUserMessage) {
+        List<Content> contents = new ArrayList<>();
+
+        if (history != null) {
+            String lastRole = null;
+            for (ChatMessage msg : history) {
+                if (msg == null || msg.isError()) continue;
+
+                String text = msg.getText();
+                if (text == null || text.trim().isEmpty()) continue;
+
+                String role = (msg.getSender() == ChatMessage.Sender.USER) ? "user" : "model";
+
+                if (contents.isEmpty() && !"user".equals(role)) {
+                    continue;
+                }
+
+                if (role.equals(lastRole)) {
+                    Content prev = contents.get(contents.size() - 1);
+                    List<Part> combinedParts = new ArrayList<>(prev.parts().orElse(Collections.emptyList()));
+                    combinedParts.add(Part.fromText("\n" + text.trim()));
+                    contents.set(contents.size() - 1, Content.builder().role(role).parts(combinedParts).build());
+                } else {
+                    contents.add(Content.builder()
+                            .role(role)
+                            .parts(Collections.singletonList(Part.fromText(text.trim())))
+                            .build());
+                    lastRole = role;
+                }
+            }
+        }
+
         if (newUserMessage != null && !newUserMessage.trim().isEmpty()) {
-            String trimmedNewMsg = newUserMessage.trim();
-            if ("user".equals(lastRole) && !contents.isEmpty()) {
-                // If previous turn was user (e.g. retry), update the last turn with the latest message
-                Content updatedTurn = Content.builder()
-                        .role("user")
-                        .parts(Collections.singletonList(Part.fromText(trimmedNewMsg)))
-                        .build();
-                contents.set(contents.size() - 1, updatedTurn);
+            if (!contents.isEmpty() && "user".equals(contents.get(contents.size() - 1).role().orElse(""))) {
+                Content prev = contents.get(contents.size() - 1);
+                List<Part> combinedParts = new ArrayList<>(prev.parts().orElse(Collections.emptyList()));
+                combinedParts.add(Part.fromText("\n" + newUserMessage.trim()));
+                contents.set(contents.size() - 1, Content.builder().role("user").parts(combinedParts).build());
             } else {
-                Content userTurn = Content.builder()
+                contents.add(Content.builder()
                         .role("user")
-                        .parts(Collections.singletonList(Part.fromText(trimmedNewMsg)))
-                        .build();
-                contents.add(userTurn);
+                        .parts(Collections.singletonList(Part.fromText(newUserMessage.trim())))
+                        .build());
             }
         }
 
@@ -537,9 +649,6 @@ public class GeminiClient {
         return contents;
     }
 
-    /**
-     * Unwraps nested exceptions down to the root cause.
-     */
     private static Throwable getRootCause(Throwable t) {
         if (t == null) return new Exception("Unknown");
         Throwable cause = t;
@@ -574,16 +683,11 @@ public class GeminiClient {
         return 0;
     }
 
-    /**
-     * Accurately classifies exceptions into specific user-friendly error messages.
-     * Differentiates network connection, timeout, authentication, rate limit, and API error formats.
-     */
     private static String classifyExceptionMessage(Throwable e) {
         if (e == null) return "Gemini API通信エラーが発生しました。";
 
         Throwable root = getRootCause(e);
 
-        // 1. Check for specific network/transport failures first
         if (root instanceof UnknownHostException || e instanceof UnknownHostException) {
             return "インターネットに接続できませんでした（ホスト名の解決に失敗しました）。通信環境を確認してください。";
         }
@@ -605,13 +709,10 @@ public class GeminiClient {
             return "端末のメモリが不足しています。アプリを再起動してください。";
         }
 
-        // 2. Check for ApiException (Google GenAI SDK structured errors)
         int code = 0;
-        String status = "";
         if (e instanceof ApiException) {
             ApiException apiEx = (ApiException) e;
             code = apiEx.code();
-            status = (apiEx.status() != null) ? apiEx.status() : "";
         } else {
             code = extractStatusCode(e);
         }
@@ -643,36 +744,53 @@ public class GeminiClient {
     }
 
     private ConversationMemory parseCompressionJson(String text) {
-        if (text == null) return new ConversationMemory();
+        if (text == null || text.trim().isEmpty()) return null;
         try {
-            String cleanJson = text.trim();
-            if (cleanJson.startsWith("```json")) {
-                cleanJson = cleanJson.substring(7);
-            } else if (cleanJson.startsWith("```")) {
-                cleanJson = cleanJson.substring(3);
+            String clean = text.trim();
+            if (clean.startsWith("```json")) {
+                clean = clean.substring(7);
+            } else if (clean.startsWith("```")) {
+                clean = clean.substring(3);
             }
-            if (cleanJson.endsWith("```")) {
-                cleanJson = cleanJson.substring(0, cleanJson.length() - 3);
+            if (clean.endsWith("```")) {
+                clean = clean.substring(0, clean.length() - 3);
             }
-            cleanJson = cleanJson.trim();
+            clean = clean.trim();
 
-            JSONObject obj = new JSONObject(cleanJson);
-            return ConversationMemory.fromJsonObject(obj);
+            JSONObject obj = new JSONObject(clean);
+            String summary = obj.optString("summary", "");
+            List<String> prefs = jsonArrayToList(obj.optJSONArray("preferences"));
+            List<String> goals = jsonArrayToList(obj.optJSONArray("goals"));
+            List<String> decisions = jsonArrayToList(obj.optJSONArray("decisions"));
+
+            return new ConversationMemory(summary, prefs, goals, decisions);
         } catch (Exception e) {
-            Log.w(TAG, "Failed to parse structured JSON from compression output", e);
-            ConversationMemory fallback = new ConversationMemory();
-            fallback.setSummary(text.trim());
-            return fallback;
+            Log.w(TAG, "Failed to parse compression JSON response: " + e.getMessage());
+            return new ConversationMemory(text.trim(), Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
         }
     }
 
-    private void postSuccess(GeminiCallback callback, String text) {
-        if (callback == null) return;
-        mainHandler.post(() -> callback.onSuccess(text));
+    private List<String> jsonArrayToList(JSONArray arr) {
+        if (arr == null) return Collections.emptyList();
+        List<String> list = new ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            String s = arr.optString(i, null);
+            if (s != null && !s.trim().isEmpty()) {
+                list.add(s.trim());
+            }
+        }
+        return list;
     }
 
-    private void postError(GeminiCallback callback, String error) {
-        if (callback == null) return;
-        mainHandler.post(() -> callback.onError(error));
+    private void postSuccess(GeminiCallback callback, String text) {
+        if (callback != null) {
+            mainHandler.post(() -> callback.onSuccess(text));
+        }
+    }
+
+    private void postError(GeminiCallback callback, String errorMsg) {
+        if (callback != null) {
+            mainHandler.post(() -> callback.onError(errorMsg));
+        }
     }
 }

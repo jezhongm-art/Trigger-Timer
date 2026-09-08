@@ -7,6 +7,7 @@ import android.os.Looper;
 import android.util.Log;
 
 import com.example.trigger_timer.manager.ApiKeyManager;
+import com.example.trigger_timer.manager.GeminiKeyManager;
 import com.example.trigger_timer.manager.RecipeManager;
 import com.example.trigger_timer.model.TrainingRecipe;
 
@@ -44,6 +45,7 @@ public class GeminiChatManager {
     private final Context appContext;
     private final SharedPreferences chatPrefs;
     private final ApiKeyManager apiKeyManager;
+    private final GeminiKeyManager keyManager;
     private final RecipeContextProvider contextProvider;
     private final RecipeManager recipeManager;
     private final MemoryManager memoryManager;
@@ -62,12 +64,13 @@ public class GeminiChatManager {
     private GeminiChatManager(Context context) {
         this.appContext = context.getApplicationContext();
         this.chatPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.keyManager = GeminiKeyManager.getInstance(appContext);
         this.apiKeyManager = ApiKeyManager.getInstance(appContext);
         this.contextProvider = new RecipeContextProvider(appContext);
         this.recipeManager = RecipeManager.getInstance(appContext);
         this.memoryManager = MemoryManager.getInstance(appContext);
         this.historyRepository = ChatHistoryRepository.getInstance(appContext);
-        this.geminiClient = new GeminiClient();
+        this.geminiClient = new GeminiClient(appContext);
         this.compressionManager = new ConversationCompressionManager(appContext, geminiClient, memoryManager);
         this.contextManager = ConversationContextManager.getInstance(appContext);
 
@@ -175,7 +178,7 @@ public class GeminiChatManager {
     }
 
     public boolean hasApiKey() {
-        return apiKeyManager.hasApiKey();
+        return keyManager.hasValidKey();
     }
 
     public ConversationCompressionManager getCompressionManager() {
@@ -188,13 +191,13 @@ public class GeminiChatManager {
     public synchronized void initWelcomeMessage() {
         if (!messageHistory.isEmpty()) return;
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("こんにちは！Trigger TimerのAIアシスタントです（Gemini 3.8 Flash連携）。\n\n");
-        sb.append("筋トレ理論、フォーム、休養、栄養などの一般的な相談はもちろん、メニューの提案や既存レシピの確認・解説も行えます。\n\n");
-        sb.append("上部の参照切り替えから「参照しない（一般会話）」「現在のレシピ」「レシピを選択」を切り替えることができます。\n");
-        sb.append("「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することも可能です。");
-
-        ChatMessage welcome = new ChatMessage(ChatMessage.Sender.AI, sb.toString());
+        ChatMessage welcome = new ChatMessage(
+                ChatMessage.Sender.AI,
+                "こんにちは！Trigger TimerのAIアシスタントです（Gemini 3.8 Flash連携）。\n\n" +
+                        "筋トレ理論、フォーム、休養、栄養などの一般的な相談はもちろん、メニューの提案や既存レシピの確認・解説も行えます。\n\n" +
+                        "上部の参照切り替えから「参照しない（一般会話）」「現在のレシピ」「レシピを選択」を切り替えることができます。\n" +
+                        "「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することも可能です。"
+        );
         messageHistory.add(welcome);
         historyRepository.saveHistory(messageHistory);
         notifyMessageAdded(welcome);
@@ -206,7 +209,7 @@ public class GeminiChatManager {
      * Flow:
      * 1. Persist user message to complete history immediately (UI instant)
      * 2. Build AI context from ConversationContextManager (0ms, no API call)
-     * 3. Send Chat API (1 call)
+     * 3. Send Chat API (1 call, auto-rotates keys on 429)
      * 4. On success: persist AI response, check if deferred compression needed
      */
     public synchronized void sendMessage(String userText) {
@@ -253,14 +256,13 @@ public class GeminiChatManager {
     }
 
     /**
-     * Core API transmission with new architecture:
+     * Core API transmission:
      * - Context is built by ConversationContextManager (token-budgeted, no API call)
-     * - Chat API is always exactly 1 call
+     * - Chat API is executed with multi-key rotation on 429
      * - Compression is deferred to background after successful chat response
      */
     private synchronized void executeApiTransmission(String cleanText, List<ChatMessage> pastHistory, boolean isRetry) {
-        String apiKey = apiKeyManager.getApiKey();
-        if (apiKey == null || apiKey.trim().isEmpty()) {
+        if (!keyManager.hasValidKey()) {
             ChatMessage errMessage = new ChatMessage(
                     ChatMessage.Sender.SYSTEM,
                     "Gemini APIキーが設定されていません。右上の設定アイコンからAPIキーを登録してください。",
@@ -310,10 +312,7 @@ public class GeminiChatManager {
         contextManager.logContextMetrics(
                 pastHistory, systemInstruction, recentMessages, cleanText, false);
 
-        // ─── Send Chat / Recipe API (exactly 1 call) ───
-        final ContextScope finalScope = activeScope;
-        final String finalApiKey = apiKey;
-
+        // ─── Send Chat / Recipe API (with auto-rotation on 429) ───
         GeminiClient.GeminiCallback apiCallback = new GeminiClient.GeminiCallback() {
             @Override
             public void onSuccess(String responseText) {
@@ -342,9 +341,7 @@ public class GeminiChatManager {
                 notifyMessageAdded(aiMessage);
 
                 // ─── Deferred Compression Check ───
-                // After successful chat, check if compression should be triggered
-                // This runs in background and does NOT block the current chat flow
-                triggerDeferredCompressionIfNeeded(finalApiKey);
+                triggerDeferredCompressionIfNeeded();
             }
 
             @Override
@@ -367,11 +364,16 @@ public class GeminiChatManager {
                 String retryMsg = "Geminiへの接続が一時的に混雑しています。再接続しています... (試行 " + attempt + "/" + maxRetries + ")";
                 notifyRetryState(retryMsg);
             }
+
+            @Override
+            public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
+                String rotMsg = "利用制限（429）を検知したため、「" + newKeyName + "」へ切り替えて再試行中... (" + (keyIndex + 1) + "/" + totalKeys + ")";
+                notifyRetryState(rotMsg);
+            }
         };
 
         if (isRecipeRequest) {
             geminiClient.generateRecipeContent(
-                    apiKey,
                     systemInstruction,
                     recentMessages,
                     cleanText,
@@ -379,7 +381,6 @@ public class GeminiChatManager {
             );
         } else {
             geminiClient.generateChatContent(
-                    apiKey,
                     systemInstruction,
                     recentMessages,
                     cleanText,
@@ -391,10 +392,8 @@ public class GeminiChatManager {
     /**
      * Triggers deferred compression in background if needed.
      * Runs AFTER a successful chat response, not during it.
-     * This ensures the user always gets their chat response immediately (1 API call),
-     * and compression happens asynchronously for future messages to reuse.
      */
-    private void triggerDeferredCompressionIfNeeded(String apiKey) {
+    private void triggerDeferredCompressionIfNeeded() {
         List<ChatMessage> currentHistory;
         synchronized (this) {
             currentHistory = new ArrayList<>(messageHistory);
@@ -410,8 +409,9 @@ public class GeminiChatManager {
         List<ChatMessage> messagesToCompress = contextManager.getMessagesToCompress(currentHistory);
         int newCompressedCount = contextManager.getNewCompressedCountAfter(currentHistory);
 
+        String activeKey = keyManager.getActiveRawKey();
         compressionManager.executeCompression(
-                apiKey,
+                activeKey,
                 messagesToCompress,
                 new ConversationCompressionManager.CompressionCallback() {
                     @Override
