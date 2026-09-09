@@ -169,4 +169,113 @@ public class MealNutritionUnitTest {
         assertEquals("チキンステーキ", meal.getFoodItems().get(0).getName());
         assertEquals("ブロッコリー", meal.getFoodItems().get(1).getName());
     }
+
+    @Test
+    public void testIsMealLogRequestIntentDetection() {
+        // True eating statements
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("間食にポテロングを食べました"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("ポテロングを食べた"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("朝食に納豆ご飯を食べました"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("昼にセブンのサラダチキン食べた"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("プロテインを飲みました"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("夜ご飯にステーキを食べました"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("間食にポテロング"));
+
+        // False: Nutrition questions (without eating verb)
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("ポテロングって何カロリー？"));
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("ポテロングのカロリー教えて"));
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("サラダチキンってPFCどうなってる？"));
+
+        // False: Purchase/shopping statements
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("ポテロングを買いました"));
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("コンビニでサラダチキンを購入した"));
+
+        // False: Future plans/wishes
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("ポテロングを食べようと思っている"));
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("サラダチキンを食べたい"));
+
+        // False: Recipe creation
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealLogRequest("背中のトレーニングレシピを作って"));
+    }
+
+    @Test
+    public void testIsMealConfirmationRequest() {
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("追加して"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("追加してください"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("登録して"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("保存して"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("これでOK"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("はい"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("カレンダーに追加して"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("カレンダーに保存して"));
+
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("ポテロング"));
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealConfirmationRequest("こんにちは"));
+    }
+
+    @Test
+    public void testIsMealModificationRequest() {
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealModificationRequest("ごめん、半分しか食べてない"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealModificationRequest("1/2にした"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealModificationRequest("残した"));
+        assertTrue(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealModificationRequest("じゃなくてサラダチキンに変更"));
+
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealModificationRequest("こんにちは"));
+        assertFalse(com.example.trigger_timer.ai.GeminiPromptBuilder.isMealModificationRequest("ありがとう"));
+    }
+
+    @Test
+    public void testNaturalLanguageMealPromptAndParser() {
+        String prompt = com.example.trigger_timer.ai.GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
+                "間食にポテロングを食べました", null, "2026-09-09", "16:00"
+        );
+        assertNotNull(prompt);
+        assertTrue(prompt.contains("2026-09-09"));
+        assertTrue(prompt.contains("OFFICIAL_PRODUCT_INFO"));
+        assertTrue(prompt.contains("間食にポテロングを食べました"));
+
+        String mockAiResponse = "{\n" +
+                "  \"action\": \"analyze_meal\",\n" +
+                "  \"message\": \"森永製菓 ポテロング（1袋43g）の栄養成分を推定しました。\",\n" +
+                "  \"meal\": {\n" +
+                "    \"name\": \"ポテロング\",\n" +
+                "    \"dateString\": \"2026-09-09\",\n" +
+                "    \"mealType\": \"SNACK\",\n" +
+                "    \"calories\": 213.0,\n" +
+                "    \"protein\": 2.5,\n" +
+                "    \"fat\": 7.9,\n" +
+                "    \"carbohydrates\": 33.0,\n" +
+                "    \"sourceType\": \"OFFICIAL_PRODUCT_INFO\",\n" +
+                "    \"foodItems\": [\n" +
+                "      { \"name\": \"ポテロング (森永製菓)\", \"portion\": \"1袋 (43g)\", \"calories\": 213.0, \"protein\": 2.5, \"fat\": 7.9, \"carbohydrates\": 33.0 }\n" +
+                "    ]\n" +
+                "  }\n" +
+                "}";
+
+        GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(mockAiResponse);
+        assertNotNull(parsed);
+        assertTrue(parsed.hasProposedMealRecord());
+        MealRecord meal = parsed.getProposedMealRecord();
+        assertEquals("ポテロング", meal.getName());
+        assertEquals("2026-09-09", meal.getDateString());
+        assertEquals(MealType.SNACK, meal.getMealType());
+        assertEquals(213.0, meal.getCalories(), 0.01);
+        assertEquals("OFFICIAL_PRODUCT_INFO", meal.getSourceType());
+        assertEquals(1, meal.getFoodItems().size());
+        assertEquals("1袋 (43g)", meal.getFoodItems().get(0).getPortion());
+    }
+
+    @Test
+    public void testAmbiguousMealClarificationParser() {
+        String mockClarificationResponse = "{\n" +
+                "  \"action\": \"chat\",\n" +
+                "  \"message\": \"何のお菓子をどれくらいの量召し上がりましたか？商品名を教えていただければ、食事記録の候補を作成します。\"\n" +
+                "}";
+
+        GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(mockClarificationResponse);
+        assertNotNull(parsed);
+        assertFalse(parsed.hasProposedMealRecord());
+        assertEquals(GeminiResponseParser.ParsedResponse.ACTION_CHAT, parsed.getAction());
+        assertTrue(parsed.getMessageText().contains("何のお菓子をどれくらいの量"));
+    }
 }

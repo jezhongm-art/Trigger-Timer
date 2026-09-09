@@ -124,10 +124,19 @@ public class GeminiResponseParser {
 
             // 1. Meal record structure check
             if (ParsedResponse.ACTION_ANALYZE_MEAL.equals(action) || root.has("meal") || (root.has("foodItems") && root.has("calories"))) {
-                JSONObject mealJson = root.has("meal") ? root.getJSONObject("meal") : root;
-                com.example.trigger_timer.model.MealRecord meal = parseMealJson(mealJson);
-                if (meal != null) {
-                    return new ParsedResponse(ParsedResponse.ACTION_ANALYZE_MEAL, message, null, meal, null);
+                if (root.has("meal") && !root.isNull("meal")) {
+                    JSONObject mealJson = root.optJSONObject("meal");
+                    if (mealJson != null) {
+                        com.example.trigger_timer.model.MealRecord meal = parseMealJson(mealJson);
+                        if (meal != null) {
+                            return new ParsedResponse(ParsedResponse.ACTION_ANALYZE_MEAL, message, null, meal, null);
+                        }
+                    }
+                } else if (!root.has("meal") && (root.has("foodItems") || root.has("calories"))) {
+                    com.example.trigger_timer.model.MealRecord meal = parseMealJson(root);
+                    if (meal != null) {
+                        return new ParsedResponse(ParsedResponse.ACTION_ANALYZE_MEAL, message, null, meal, null);
+                    }
                 }
             }
 
@@ -171,6 +180,7 @@ public class GeminiResponseParser {
             Double salt = obj.has("salt") && !obj.isNull("salt") ? obj.optDouble("salt") : null;
 
             String estNote = obj.optString("estimationNote", obj.optString("note", "AIによる推定値です。"));
+            String sourceType = obj.optString("sourceType", obj.optString("source_type", "AI_ESTIMATE"));
 
             com.example.trigger_timer.model.MealRecord record = new com.example.trigger_timer.model.MealRecord();
             record.setName(name);
@@ -184,6 +194,13 @@ public class GeminiResponseParser {
             record.setSugar(sugar);
             record.setSalt(salt);
             record.setEstimationNote(estNote);
+            record.setSourceType(sourceType);
+
+            // Check if dateString is specified (e.g. YYYY-MM-DD)
+            String dateStr = obj.optString("dateString", obj.optString("date", null));
+            if (dateStr != null && dateStr.matches("^\\d{4}-\\d{2}-\\d{2}$")) {
+                record.setDateString(dateStr);
+            }
 
             JSONArray arr = null;
             if (obj.has("foodItems")) {
@@ -205,6 +222,12 @@ public class GeminiResponseParser {
                     record.addFoodItem(new com.example.trigger_timer.model.FoodItem(itemName, portion, itemCal, itemP, itemF, itemC));
                 }
             }
+
+            // If totals are missing but items are present, recalculate totals
+            if (record.getCalories() == null && !record.getFoodItems().isEmpty()) {
+                record.recalculateTotals();
+            }
+
             return record;
         } catch (Exception e) {
             Log.e(TAG, "Error parsing meal JSON", e);

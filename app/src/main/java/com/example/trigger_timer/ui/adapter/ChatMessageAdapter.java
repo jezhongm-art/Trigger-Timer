@@ -190,7 +190,10 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
                 holder.layoutProposedMealCard.setVisibility(View.VISIBLE);
 
                 String mealTypeName = meal.getMealType() != null ? meal.getMealType().getDisplayName() : "食事";
-                holder.tvMealCardTitle.setText(mealTypeName + "の推定結果");
+                String dateDisplay = (meal.getDateString() != null && !meal.getDateString().isEmpty())
+                        ? meal.getDateString()
+                        : MealRecord.formatDateString(meal.getTimestampMs());
+                holder.tvMealCardTitle.setText("【食事記録候補】 " + dateDisplay + " " + mealTypeName);
 
                 // Food breakdown
                 StringBuilder sbFoods = new StringBuilder();

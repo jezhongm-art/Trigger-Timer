@@ -289,6 +289,41 @@ public class GeminiClient {
     }
 
     /**
+     * Sends a natural language meal analysis request with Structured Output JSON
+     * and automatic multi-key rotation on 429.
+     */
+    public void generateMealAnalysisContent(String systemInstruction,
+                                            List<ChatMessage> conversationHistory,
+                                            String newUserMessage,
+                                            GeminiCallback callback) {
+
+        List<Content> contents = buildContentList(conversationHistory, newUserMessage);
+
+        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
+                .responseMimeType("application/json")
+                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
+
+        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+            configBuilder.systemInstruction(
+                    Content.fromParts(Part.fromText(systemInstruction.trim()))
+            );
+        }
+
+        GenerateContentConfig config = configBuilder.build();
+        int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
+
+        executeWithRotation(
+                "meal_analysis",
+                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                callback,
+                System.currentTimeMillis(),
+                estTokens,
+                false,
+                contents.size()
+        );
+    }
+
+    /**
      * Sends a food photo multimodal analysis request with Structured Output JSON
      * and automatic multi-key rotation on 429.
      */

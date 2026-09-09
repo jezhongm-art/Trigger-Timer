@@ -122,6 +122,11 @@ public class MealRepository {
                 else cv.putNull(MealDatabaseHelper.COL_MEAL_SALT);
 
                 cv.put(MealDatabaseHelper.COL_MEAL_EST_NOTE, record.getEstimationNote());
+                if (record.getSourceType() != null) {
+                    cv.put(MealDatabaseHelper.COL_MEAL_SOURCE_TYPE, record.getSourceType());
+                } else {
+                    cv.putNull(MealDatabaseHelper.COL_MEAL_SOURCE_TYPE);
+                }
                 cv.put(MealDatabaseHelper.COL_MEAL_MODIFIED, record.isUserModified() ? 1 : 0);
 
                 db.insertWithOnConflict(MealDatabaseHelper.TABLE_MEALS, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
@@ -320,10 +325,15 @@ public class MealRepository {
                     ? null : cursor.getDouble(cursor.getColumnIndexOrThrow(MealDatabaseHelper.COL_MEAL_SALT));
 
             String estNote = cursor.getString(cursor.getColumnIndexOrThrow(MealDatabaseHelper.COL_MEAL_EST_NOTE));
+            String sourceType = "AI_ESTIMATE";
+            int srcIdx = cursor.getColumnIndex(MealDatabaseHelper.COL_MEAL_SOURCE_TYPE);
+            if (srcIdx != -1 && !cursor.isNull(srcIdx)) {
+                sourceType = cursor.getString(srcIdx);
+            }
             boolean isModified = cursor.getInt(cursor.getColumnIndexOrThrow(MealDatabaseHelper.COL_MEAL_MODIFIED)) == 1;
 
             return new MealRecord(id, date, ts, MealType.fromString(typeStr), name, note,
-                    cal, p, f, c, fiber, sugar, salt, estNote, isModified);
+                    cal, p, f, c, fiber, sugar, salt, estNote, sourceType, isModified);
         } catch (Exception e) {
             Log.e(TAG, "Error parsing meal record row", e);
             return null;

@@ -239,7 +239,7 @@
                                 android:paddingTop="2dp"
                                 android:paddingEnd="8dp"
                                 android:paddingBottom="2dp"
-                                android:text="✓ 保存済み"
+                                android:text="✓ カレンダーに追加済み"
                                 android:textColor="@color/status_green"
                                 android:textSize="11sp"
                                 android:textStyle="bold"
@@ -316,7 +316,7 @@
                                 android:layout_marginEnd="4dp"
                                 android:insetTop="0dp"
                                 android:insetBottom="0dp"
-                                android:text="破棄"
+                                android:text="キャンセル"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
 
@@ -338,7 +338,7 @@
                                 android:layout_height="36dp"
                                 android:insetTop="0dp"
                                 android:insetBottom="0dp"
-                                android:text="食事記録に保存"
+                                android:text="カレンダーに追加"
                                 android:textSize="12sp"
                                 app:backgroundTint="@color/accent_primary"
                                 app:cornerRadius="8dp" />

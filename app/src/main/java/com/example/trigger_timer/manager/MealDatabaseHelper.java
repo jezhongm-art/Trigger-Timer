@@ -11,7 +11,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 public class MealDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String DATABASE_NAME = "trigger_timer_nutrition.db";
-    private static final int DATABASE_VERSION = 1;
+    private static final int DATABASE_VERSION = 2;
 
     // Table names
     public static final String TABLE_MEALS = "meal_records";
@@ -32,6 +32,7 @@ public class MealDatabaseHelper extends SQLiteOpenHelper {
     public static final String COL_MEAL_SUGAR = "sugar";
     public static final String COL_MEAL_SALT = "salt";
     public static final String COL_MEAL_EST_NOTE = "estimation_note";
+    public static final String COL_MEAL_SOURCE_TYPE = "source_type";
     public static final String COL_MEAL_MODIFIED = "is_user_modified";
 
     // food_items columns
@@ -66,6 +67,7 @@ public class MealDatabaseHelper extends SQLiteOpenHelper {
                 COL_MEAL_SUGAR + " REAL, " +
                 COL_MEAL_SALT + " REAL, " +
                 COL_MEAL_EST_NOTE + " TEXT, " +
+                COL_MEAL_SOURCE_TYPE + " TEXT, " +
                 COL_MEAL_MODIFIED + " INTEGER DEFAULT 0" +
                 ");";
         db.execSQL(createMealsTable);
@@ -93,7 +95,12 @@ public class MealDatabaseHelper extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // For schema upgrades
+        if (oldVersion < 2) {
+            try {
+                db.execSQL("ALTER TABLE " + TABLE_MEALS + " ADD COLUMN " + COL_MEAL_SOURCE_TYPE + " TEXT;");
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override

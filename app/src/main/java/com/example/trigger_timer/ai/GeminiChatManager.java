@@ -280,6 +280,27 @@ public class GeminiChatManager {
      * 3. Send Chat API (1 call, auto-rotates keys on 429)
      * 4. On success: persist AI response, check if deferred compression needed
      */
+    public synchronized ChatMessage getRecentUnsavedProposedMeal() {
+        int start = Math.max(0, messageHistory.size() - 10);
+        for (int i = messageHistory.size() - 1; i >= start; i--) {
+            ChatMessage msg = messageHistory.get(i);
+            if (msg != null && msg.hasProposedMealRecord() && !msg.isMealSaved() && !msg.isMealDiscarded()) {
+                return msg;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Sends a new user message to Gemini 3.8 Flash.
+     *
+     * Flow:
+     * 1. Check if user is confirming a pending unsaved meal candidate ("追加して" etc.)
+     * 2. Persist user message to complete history immediately (UI instant)
+     * 3. Build AI context from ConversationContextManager (0ms, no API call)
+     * 4. Route to recipe creation, natural language meal estimation, or normal chat
+     * 5. On success: persist AI response, check if deferred compression needed
+     */
     public synchronized void sendMessage(String userText) {
         if (userText == null || userText.trim().isEmpty() || isLoading) {
             return;
@@ -287,10 +308,33 @@ public class GeminiChatManager {
 
         String cleanText = userText.trim();
 
-        // 1. Capture snapshot of past conversation history BEFORE adding current user message
+        // 1. Check if user is confirming an unsaved proposed meal in recent history
+        ChatMessage pendingMealMsg = getRecentUnsavedProposedMeal();
+        if (pendingMealMsg != null && GeminiPromptBuilder.isMealConfirmationRequest(cleanText)) {
+            // Add user message to history
+            ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
+            messageHistory.add(userMessage);
+            historyRepository.saveHistory(messageHistory);
+            notifyMessageAdded(userMessage);
+
+            // Execute local database save directly
+            com.example.trigger_timer.model.MealRecord meal = pendingMealMsg.getProposedMealRecord();
+            saveProposedMeal(pendingMealMsg, meal, savedMeal -> {
+                String confirmAiReply = "「" + savedMeal.getName() + "」を" + savedMeal.getDateString() + "の食事記録（カレンダー）に追加しました。";
+                ChatMessage aiConfirmMsg = new ChatMessage(ChatMessage.Sender.AI, confirmAiReply);
+                synchronized (GeminiChatManager.this) {
+                    messageHistory.add(aiConfirmMsg);
+                    historyRepository.saveHistory(messageHistory);
+                }
+                notifyMessageAdded(aiConfirmMsg);
+            });
+            return;
+        }
+
+        // 2. Capture snapshot of past conversation history BEFORE adding current user message
         List<ChatMessage> pastHistory = new ArrayList<>(messageHistory);
 
-        // 2. Immediately persist User Message to Single Source of Truth and dispatch to UI (0ms)
+        // 3. Immediately persist User Message to Single Source of Truth and dispatch to UI (0ms)
         ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
         messageHistory.add(userMessage);
         historyRepository.saveHistory(messageHistory);
@@ -368,8 +412,11 @@ public class GeminiChatManager {
         // 1. Select recent conversation messages (token-budgeted)
         List<ChatMessage> recentMessages = contextManager.buildRecentConversation(pastHistory);
 
-        // 2. Check if user intends to create/generate a workout recipe
+        // 2. Check intent: recipe creation vs meal log vs meal modification vs general chat
         boolean isRecipeRequest = GeminiPromptBuilder.isRecipeCreationRequest(cleanText);
+        ChatMessage recentProposedMeal = getRecentUnsavedProposedMeal();
+        boolean isMealMod = (recentProposedMeal != null && GeminiPromptBuilder.isMealModificationRequest(cleanText));
+        boolean isMealLog = GeminiPromptBuilder.isMealLogRequest(cleanText) || isMealMod;
 
         // 3. Build nutrition context if scope is NOT NONE
         String nutritionContextText = null;
@@ -380,27 +427,49 @@ public class GeminiChatManager {
             }
         }
 
-        // 4. Build system instruction (separate for normal chat vs recipe structured output)
-        String systemInstruction = isRecipeRequest
-                ? GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memoryManager.getMemory())
-                : GeminiPromptBuilder.buildSystemInstruction(activeScope, targetRecipe, memoryManager.getMemory(), this.nutritionScope, nutritionContextText);
+        // 4. Build system instruction
+        String systemInstruction;
+        if (isRecipeRequest) {
+            systemInstruction = GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memoryManager.getMemory());
+        } else if (isMealLog) {
+            String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
+            String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
+            systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
+                    cleanText,
+                    isMealMod ? recentProposedMeal.getProposedMealRecord() : null,
+                    todayDate,
+                    todayTime
+            );
+        } else {
+            systemInstruction = GeminiPromptBuilder.buildSystemInstruction(activeScope, targetRecipe, memoryManager.getMemory(), this.nutritionScope, nutritionContextText);
+        }
 
         // 5. Log context metrics
         contextManager.logContextMetrics(
                 pastHistory, systemInstruction, recentMessages, cleanText, false);
 
-        // ─── Send Chat / Recipe API (with auto-rotation on 429) ───
+        // ─── Send Chat / Recipe / Meal API (with auto-rotation on 429) ───
         GeminiClient.GeminiCallback apiCallback = new GeminiClient.GeminiCallback() {
             @Override
             public void onSuccess(String responseText) {
                 setLoading(false);
                 notifyRetryState(null);
 
-                // Parse response (plain text for normal chat, Structured JSON for recipe creation)
+                // Parse response (plain text for normal chat, Structured JSON for recipe or meal creation)
                 GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
 
                 ChatMessage aiMessage;
-                if (parsed.hasProposedRecipe()) {
+                if (parsed.hasProposedMealRecord()) {
+                    if (isMealMod && recentProposedMeal != null) {
+                        recentProposedMeal.setMealDiscarded(true);
+                        notifyMessageUpdated(recentProposedMeal);
+                    }
+                    aiMessage = new ChatMessage(
+                            ChatMessage.Sender.AI,
+                            parsed.getMessageText().isEmpty() ? "食事記録候補を生成しました。内容を確認し、カレンダーへ追加できます。" : parsed.getMessageText(),
+                            parsed.getProposedMealRecord()
+                    );
+                } else if (parsed.hasProposedRecipe()) {
                     aiMessage = new ChatMessage(
                             ChatMessage.Sender.AI,
                             parsed.getMessageText().isEmpty() ? "新しいトレーニングレシピを生成しました。" : parsed.getMessageText(),
@@ -451,6 +520,13 @@ public class GeminiChatManager {
 
         if (isRecipeRequest) {
             geminiClient.generateRecipeContent(
+                    systemInstruction,
+                    recentMessages,
+                    cleanText,
+                    apiCallback
+            );
+        } else if (isMealLog) {
+            geminiClient.generateMealAnalysisContent(
                     systemInstruction,
                     recentMessages,
                     cleanText,

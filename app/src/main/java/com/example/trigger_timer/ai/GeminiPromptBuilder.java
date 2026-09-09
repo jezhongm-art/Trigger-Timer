@@ -3,9 +3,11 @@ package com.example.trigger_timer.ai;
 import com.example.trigger_timer.ai.model.ConversationMemory;
 import com.example.trigger_timer.model.Exercise;
 import com.example.trigger_timer.model.ExerciseSetConfig;
+import com.example.trigger_timer.model.MealRecord;
 import com.example.trigger_timer.model.TrainingRecipe;
 
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Builds structured hierarchical prompt context for Gemini 3.8 Flash:
@@ -27,6 +29,182 @@ public class GeminiPromptBuilder {
         return (lower.contains("レシピ") && (lower.contains("作") || lower.contains("組") || lower.contains("提案") || lower.contains("作成") || lower.contains("生成") || lower.contains("追加") || lower.contains("考えて")))
                 || (lower.contains("メニュー") && (lower.contains("作") || lower.contains("組") || lower.contains("提案") || lower.contains("作成") || lower.contains("生成") || lower.contains("考えて")))
                 || (lower.contains("トレーニング") && (lower.contains("作") || lower.contains("組") || lower.contains("提案") || lower.contains("作成") || lower.contains("考えて")));
+    }
+
+    /**
+     * Determines whether the user message states eating/drinking food to log into the meal calendar.
+     */
+    public static boolean isMealLogRequest(String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        String text = message.trim();
+        String lower = text.toLowerCase(Locale.ROOT);
+
+        // 1. Exclude explicit recipe creation or general fitness training
+        if (isRecipeCreationRequest(text)) return false;
+
+        // 2. Check future/wish/intention expressions that are NOT actual consumption
+        if (lower.contains("食べたい") || lower.contains("飲みたい")
+                || lower.contains("食べよう") || lower.contains("飲もう")
+                || lower.contains("食べる予定") || lower.contains("飲む予定")
+                || lower.contains("食べるつもり") || lower.contains("飲むつもり")
+                || lower.contains("食べられますか") || lower.contains("食べてもいい")) {
+            return false;
+        }
+
+        // 3. Check purchase/shopping only (without eating)
+        if ((lower.contains("買っ") || lower.contains("買い") || lower.contains("購入"))
+                && !lower.contains("食べ") && !lower.contains("飲") && !lower.contains("摂取")) {
+            return false;
+        }
+
+        // 4. Questions about nutrition/calories without eating verbs
+        boolean isQuestion = lower.contains("?") || lower.contains("？")
+                || lower.contains("教えて") || lower.contains("どう思う")
+                || lower.contains("何カロリー") || lower.contains("どれくらい")
+                || lower.contains("って何") || lower.contains("とは");
+        boolean hasEatingVerb = lower.contains("食べた") || lower.contains("たべた")
+                || lower.contains("食べまし") || lower.contains("たべまし")
+                || lower.contains("食った") || lower.contains("くった")
+                || lower.contains("飲んだ") || lower.contains("のんだ")
+                || lower.contains("飲みまし") || lower.contains("のみまし")
+                || lower.contains("いただきました") || lower.contains("いただいた")
+                || lower.contains("摂取した") || lower.contains("摂取しました")
+                || lower.contains("平らげた") || lower.contains("完食した");
+
+        if (isQuestion && !hasEatingVerb) {
+            return false;
+        }
+
+        // 5. Positive eating patterns:
+        if (hasEatingVerb) {
+            return true;
+        }
+
+        // Meal prefix patterns: "朝食に...", "昼食に...", "昼ごはんに...", "夕食に...", "晩御飯に...", "間食に...", "おやつに...", "夜食に..."
+        boolean hasMealPrefix = lower.contains("朝食に") || lower.contains("朝ごはんに") || lower.contains("朝飯に") || lower.contains("朝に")
+                || lower.contains("昼食に") || lower.contains("昼ごはんに") || lower.contains("昼飯に") || lower.contains("昼に")
+                || lower.contains("夕食に") || lower.contains("夕飯に") || lower.contains("夜ごはんに") || lower.contains("晩御飯に") || lower.contains("夜に")
+                || lower.contains("間食に") || lower.contains("おやつに") || lower.contains("夜食に");
+
+        if (hasMealPrefix && !isQuestion) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Determines whether the user message confirms/accepts an AI-proposed meal candidate.
+     */
+    public static boolean isMealConfirmationRequest(String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        String lower = message.trim().toLowerCase(Locale.ROOT);
+        lower = lower.replaceAll("[!！。、.,\\s]", "");
+
+        return lower.equals("追加して") || lower.equals("追加してください") || lower.equals("追加")
+                || lower.equals("登録して") || lower.equals("登録してください") || lower.equals("登録")
+                || lower.equals("保存して") || lower.equals("保存してください") || lower.equals("保存")
+                || lower.equals("記録して") || lower.equals("記録してください") || lower.equals("記録")
+                || lower.equals("これでok") || lower.equals("これでいい") || lower.equals("これでお願いします") || lower.equals("これでお願い")
+                || lower.equals("ok") || lower.equals("おねがい") || lower.equals("お願い") || lower.equals("お願いします")
+                || lower.equals("はい") || lower.equals("はいおねがいします") || lower.equals("はいお願いします")
+                || lower.equals("カレンダーに追加") || lower.equals("カレンダーに追加して") || lower.equals("カレンダーに保存") || lower.equals("カレンダーに保存して")
+                || lower.equals("カレンダーへ追加") || lower.equals("カレンダーへ追加して") || lower.equals("カレンダーへ保存") || lower.equals("カレンダーへ保存して");
+    }
+
+    /**
+     * Determines whether the user message requests modification of the pending meal candidate.
+     */
+    public static boolean isMealModificationRequest(String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        String lower = message.trim().toLowerCase(Locale.ROOT);
+
+        return lower.contains("半分") || lower.contains("半量") || lower.contains("1/2")
+                || lower.contains("3分の1") || lower.contains("1/3") || lower.contains("2倍")
+                || lower.contains("残した") || lower.contains("じゃなくて") || lower.contains("ではなくて")
+                || lower.contains("変更して") || lower.contains("間違えた") || lower.contains("修正して")
+                || lower.contains("個食べた") || lower.contains("袋食べた") || lower.contains("本食べた")
+                || lower.contains("g食べた");
+    }
+
+    /**
+     * Builds instruction prompt for natural language meal analysis and candidate generation.
+     */
+    public static String buildNaturalLanguageMealPrompt(String userText,
+                                                        MealRecord previousCandidate,
+                                                        String deviceDateString,
+                                                        String deviceTimeString) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("あなたはトレーニング・栄養管理アプリ「Trigger Timer」の食事解析AIです。\n");
+        sb.append("ユーザーの発言から食事内容、食事区分、日付、食品/商品を調査・推定し、食事記録候補を生成して指定のStructured Output JSON形式で出力してください。\n\n");
+
+        sb.append("【端末の基準日時】\n");
+        sb.append("- 本日の日付: ").append(deviceDateString).append("\n");
+        sb.append("- 現在時刻: ").append(deviceTimeString).append("\n\n");
+
+        sb.append("【解析および推定ルール】\n");
+        sb.append("1. 【商品・食品の特定】\n");
+        sb.append("   - 市販品・メーカー商品（例: 「ポテロング」「セブンイレブンのサラダチキン」等）の場合:\n");
+        sb.append("     メーカー名、正式商品名、標準内容量、公表栄養成分（カロリー、タンパク質、脂質、炭水化物、食物繊維、糖質、塩分相当量）を知識ベースから調査・特定し、可能な限り正確な数値を反映してください。\n");
+        sb.append("     この場合の sourceType は \"OFFICIAL_PRODUCT_INFO\" としてください。\n");
+        sb.append("   - 一般的な料理・手料理（例: 「カレーライス」「鮭の塩焼き」等）の場合:\n");
+        sb.append("     標準的な1人前レシピに基づく推定値とし、sourceType は \"AI_ESTIMATE\" としてください。\n");
+        sb.append("   - ユーザーがグラム数や数値を明示している場合はそれを最優先し、sourceType は \"USER_PROVIDED\" としてください。\n");
+        sb.append("2. 【摂取量の推定】\n");
+        sb.append("   - ユーザーが「1袋」「1本」「半分」などの分量を明示していない場合、市販品は一般的な1包装（1袋/1本/1個）、料理は1人前を食べたと仮定して推定し、portion に「1袋 (約43g)」のように明記してください。\n");
+        sb.append("3. 【食事区分の推定】\n");
+        sb.append("   - 発言に明示がある場合（「間食に」「朝食に」「昼に」等）はそれを最優先（BREAKFAST, LUNCH, DINNER, SNACK, OTHER）。\n");
+        sb.append("   - 明示がない場合は発話時刻から推定してください（5:00-10:59: BREAKFAST, 11:00-14:59: LUNCH, 17:00-21:59: DINNER, それ以外: SNACK）。\n");
+        sb.append("4. 【日付の解決】\n");
+        sb.append("   - 「昨日」と発言していれば昨日の日付（YYYY-MM-DD）、「一昨日」なら一昨日の日付を設定してください。\n");
+        sb.append("   - 日付の指定がなければ本日の日付（").append(deviceDateString).append("）を設定してください。\n");
+        sb.append("5. 【捏造の厳禁（反ハルシネーション）】\n");
+        sb.append("   - 「お菓子食べた」「ご飯食べた」「何か飲んだ」のように、具体的な食品や商品が特定できない曖昧な発言の場合は、勝手に架空の特定商品（例: ポテトチップスうすしお味等）を捏造してはいけません。\n");
+        sb.append("   - この場合は候補レコードを生成せず、action を \"chat\" とし、具体的な商品名や食べた分量をユーザーに質問する丁寧なメッセージを出力してください。\n");
+        sb.append("6. 【絵文字の禁止】\n");
+        sb.append("   - 絵文字は一切使用しないでください。\n");
+        sb.append("7. 【出力フォーマット】\n");
+        sb.append("   - 必ず以下のJSON形式のみを出力してください（Markdownコードブロックなし、プレーンなJSON形式）。\n\n");
+
+        sb.append("■ 食事候補生成時のJSON形式:\n");
+        sb.append("{\n");
+        sb.append("  \"action\": \"analyze_meal\",\n");
+        sb.append("  \"message\": \"推定した商品や分量の概要、栄養面の一言コメント（絵文字なし）\",\n");
+        sb.append("  \"meal\": {\n");
+        sb.append("    \"name\": \"食品名・商品名（例: ポテロング）\",\n");
+        sb.append("    \"dateString\": \"YYYY-MM-DD\",\n");
+        sb.append("    \"mealType\": \"SNACK\",\n");
+        sb.append("    \"calories\": 213.0,\n");
+        sb.append("    \"protein\": 2.5,\n");
+        sb.append("    \"fat\": 7.9,\n");
+        sb.append("    \"carbohydrates\": 33.0,\n");
+        sb.append("    \"fiber\": 1.2,\n");
+        sb.append("    \"sugar\": 31.8,\n");
+        sb.append("    \"salt\": 0.6,\n");
+        sb.append("    \"sourceType\": \"OFFICIAL_PRODUCT_INFO\",\n");
+        sb.append("    \"estimationNote\": \"森永製菓 ポテロング（1袋43g想定）の公表・標準栄養成分に基づく推定値です。\",\n");
+        sb.append("    \"foodItems\": [\n");
+        sb.append("      { \"name\": \"ポテロング (森永製菓)\", \"portion\": \"1袋 (43g)\", \"calories\": 213.0, \"protein\": 2.5, \"fat\": 7.9, \"carbohydrates\": 33.0 }\n");
+        sb.append("    ]\n");
+        sb.append("  }\n");
+        sb.append("}\n\n");
+
+        sb.append("■ 食品名が不明で質問する場合のJSON形式:\n");
+        sb.append("{\n");
+        sb.append("  \"action\": \"chat\",\n");
+        sb.append("  \"message\": \"何のお菓子をどれくらいの量召し上がりましたか？具体的な商品名や個数を教えていただければ、栄養素を計算して食事記録の候補を作成します。\"\n");
+        sb.append("}\n\n");
+
+        if (previousCandidate != null) {
+            sb.append("【直前に提示した食事記録候補のデータ（修正ベース）】\n");
+            try {
+                sb.append(previousCandidate.toJsonObject().toString()).append("\n");
+                sb.append("ユーザーが分量の変更（半分にした等）や食材の差し替えを指示している場合は、上記データをベースに各数値を正確に再計算して新しい食事候補JSONを出力してください。\n\n");
+            } catch (Exception ignored) {}
+        }
+
+        sb.append("【ユーザーの発言】\n").append(userText.trim()).append("\n");
+        return sb.toString();
     }
 
     /**

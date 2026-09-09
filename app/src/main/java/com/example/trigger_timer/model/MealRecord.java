@@ -34,6 +34,7 @@ public class MealRecord {
     private Double salt;
 
     private String estimationNote;
+    private String sourceType; // e.g., "AI_ESTIMATE", "OFFICIAL_PRODUCT_INFO", "USER_PROVIDED", "PHOTO_ESTIMATE"
     private boolean isUserModified;
 
     private final List<FoodItem> foodItems = new ArrayList<>();
@@ -45,6 +46,7 @@ public class MealRecord {
         this.mealType = MealType.OTHER;
         this.name = "食事";
         this.estimationNote = "AIによる推定値です。";
+        this.sourceType = "AI_ESTIMATE";
         this.isUserModified = false;
     }
 
@@ -55,6 +57,7 @@ public class MealRecord {
         this.mealType = mealType != null ? mealType : MealType.OTHER;
         this.name = this.mealType.getDisplayName();
         this.estimationNote = "AIによる推定値です。";
+        this.sourceType = "AI_ESTIMATE";
         this.isUserModified = false;
     }
 
@@ -62,6 +65,14 @@ public class MealRecord {
                       String name, String note, Double calories, Double protein, Double fat,
                       Double carbohydrates, Double fiber, Double sugar, Double salt,
                       String estimationNote, boolean isUserModified) {
+        this(id, dateString, timestampMs, mealType, name, note, calories, protein, fat,
+                carbohydrates, fiber, sugar, salt, estimationNote, "AI_ESTIMATE", isUserModified);
+    }
+
+    public MealRecord(String id, String dateString, long timestampMs, MealType mealType,
+                      String name, String note, Double calories, Double protein, Double fat,
+                      Double carbohydrates, Double fiber, Double sugar, Double salt,
+                      String estimationNote, String sourceType, boolean isUserModified) {
         this.id = (id != null && !id.trim().isEmpty()) ? id : UUID.randomUUID().toString();
         this.timestampMs = timestampMs > 0 ? timestampMs : System.currentTimeMillis();
         this.dateString = (dateString != null && !dateString.trim().isEmpty()) ? dateString : formatDateString(this.timestampMs);
@@ -76,6 +87,7 @@ public class MealRecord {
         this.sugar = sugar;
         this.salt = salt;
         this.estimationNote = estimationNote != null ? estimationNote : "AIによる推定値です。";
+        this.sourceType = sourceType != null ? sourceType : "AI_ESTIMATE";
         this.isUserModified = isUserModified;
     }
 
@@ -206,6 +218,14 @@ public class MealRecord {
         this.estimationNote = estimationNote;
     }
 
+    public String getSourceType() {
+        return sourceType;
+    }
+
+    public void setSourceType(String sourceType) {
+        this.sourceType = sourceType;
+    }
+
     public boolean isUserModified() {
         return isUserModified;
     }
@@ -276,6 +296,7 @@ public class MealRecord {
         if (salt != null) obj.put("salt", salt);
 
         obj.put("estimationNote", estimationNote);
+        obj.put("sourceType", sourceType != null ? sourceType : "AI_ESTIMATE");
         obj.put("isUserModified", isUserModified);
 
         JSONArray itemArr = new JSONArray();
@@ -304,10 +325,11 @@ public class MealRecord {
         Double salt = obj.has("salt") && !obj.isNull("salt") ? obj.optDouble("salt") : null;
 
         String estNote = obj.optString("estimationNote", "AIによる推定値です。");
+        String srcType = obj.optString("sourceType", "AI_ESTIMATE");
         boolean isModified = obj.optBoolean("isUserModified", false);
 
         MealRecord record = new MealRecord(id, dateStr, timestampMs, mealType, name, note,
-                calories, protein, fat, carbs, fiber, sugar, salt, estNote, isModified);
+                calories, protein, fat, carbs, fiber, sugar, salt, estNote, srcType, isModified);
 
         if (obj.has("foodItems")) {
             JSONArray arr = obj.optJSONArray("foodItems");
