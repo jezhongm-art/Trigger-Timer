@@ -289,6 +289,47 @@ public class GeminiClient {
     }
 
     /**
+     * Sends a food photo multimodal analysis request with Structured Output JSON
+     * and automatic multi-key rotation on 429.
+     */
+    public void analyzeFoodPhoto(byte[] imageBytes,
+                                 String mimeType,
+                                 String userPrompt,
+                                 GeminiCallback callback) {
+
+        if (imageBytes == null || imageBytes.length == 0) {
+            postError(callback, "画像データが空です。写真を選択し直してください。");
+            return;
+        }
+
+        String actualMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "image/jpeg";
+        String prompt = GeminiPromptBuilder.buildFoodPhotoAnalysisPrompt(userPrompt);
+
+        List<Content> contents = new ArrayList<>();
+        contents.add(Content.fromParts(
+                Part.fromBytes(imageBytes, actualMime),
+                Part.fromText(prompt)
+        ));
+
+        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
+                .responseMimeType("application/json")
+                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
+
+        GenerateContentConfig config = configBuilder.build();
+        int estTokens = 1500;
+
+        executeWithRotation(
+                "food_photo_analysis",
+                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                callback,
+                System.currentTimeMillis(),
+                estTokens,
+                false,
+                1
+        );
+    }
+
+    /**
      * Core execution pipeline with automatic API key rotation on 429 / Quota Exhaustion.
      */
     private void executeWithRotation(String operationName,

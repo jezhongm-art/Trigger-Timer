@@ -33,6 +33,14 @@ public class ChatMessage {
     private boolean isRecipeAdded = false;
     private boolean isRecipeCancelled = false;
 
+    // AI-proposed Meal Record for user confirmation
+    private com.example.trigger_timer.model.MealRecord proposedMealRecord;
+    private boolean isMealSaved = false;
+    private boolean isMealDiscarded = false;
+
+    // Attached image thumbnail (Base64 string)
+    private String imageBase64;
+
     // Retry support for network failure
     private boolean isRetryable = false;
     private String retryUserText;
@@ -54,9 +62,20 @@ public class ChatMessage {
         this.proposedRecipe = proposedRecipe;
     }
 
+    public ChatMessage(Sender sender, String text, com.example.trigger_timer.model.MealRecord proposedMealRecord) {
+        this(sender, text, false);
+        this.proposedMealRecord = proposedMealRecord;
+    }
+
+    public ChatMessage(Sender sender, String text, String imageBase64) {
+        this(sender, text, false);
+        this.imageBase64 = imageBase64;
+    }
+
     public ChatMessage(String id, Sender sender, String text, long timestamp, boolean isError,
                        TrainingRecipe proposedRecipe, boolean isRecipeAdded, boolean isRecipeCancelled,
-                       boolean isRetryable, String retryUserText) {
+                       com.example.trigger_timer.model.MealRecord proposedMealRecord, boolean isMealSaved, boolean isMealDiscarded,
+                       String imageBase64, boolean isRetryable, String retryUserText) {
         this.id = id;
         this.sender = sender;
         this.text = text != null ? text : "";
@@ -65,8 +84,20 @@ public class ChatMessage {
         this.proposedRecipe = proposedRecipe;
         this.isRecipeAdded = isRecipeAdded;
         this.isRecipeCancelled = isRecipeCancelled;
+        this.proposedMealRecord = proposedMealRecord;
+        this.isMealSaved = isMealSaved;
+        this.isMealDiscarded = isMealDiscarded;
+        this.imageBase64 = imageBase64;
         this.isRetryable = isRetryable;
         this.retryUserText = retryUserText;
+    }
+
+    // Backward-compatible constructor
+    public ChatMessage(String id, Sender sender, String text, long timestamp, boolean isError,
+                       TrainingRecipe proposedRecipe, boolean isRecipeAdded, boolean isRecipeCancelled,
+                       boolean isRetryable, String retryUserText) {
+        this(id, sender, text, timestamp, isError, proposedRecipe, isRecipeAdded, isRecipeCancelled,
+                null, false, false, null, isRetryable, retryUserText);
     }
 
     public String getId() {
@@ -121,6 +152,46 @@ public class ChatMessage {
         isRecipeCancelled = recipeCancelled;
     }
 
+    public boolean hasProposedMealRecord() {
+        return proposedMealRecord != null;
+    }
+
+    public com.example.trigger_timer.model.MealRecord getProposedMealRecord() {
+        return proposedMealRecord;
+    }
+
+    public void setProposedMealRecord(com.example.trigger_timer.model.MealRecord proposedMealRecord) {
+        this.proposedMealRecord = proposedMealRecord;
+    }
+
+    public boolean isMealSaved() {
+        return isMealSaved;
+    }
+
+    public void setMealSaved(boolean mealSaved) {
+        isMealSaved = mealSaved;
+    }
+
+    public boolean isMealDiscarded() {
+        return isMealDiscarded;
+    }
+
+    public void setMealDiscarded(boolean mealDiscarded) {
+        isMealDiscarded = mealDiscarded;
+    }
+
+    public String getImageBase64() {
+        return imageBase64;
+    }
+
+    public void setImageBase64(String imageBase64) {
+        this.imageBase64 = imageBase64;
+    }
+
+    public boolean hasImage() {
+        return imageBase64 != null && !imageBase64.isEmpty();
+    }
+
     public boolean isRetryable() {
         return isRetryable;
     }
@@ -149,13 +220,21 @@ public class ChatMessage {
         obj.put("isError", isError);
         obj.put("isRecipeAdded", isRecipeAdded);
         obj.put("isRecipeCancelled", isRecipeCancelled);
+        obj.put("isMealSaved", isMealSaved);
+        obj.put("isMealDiscarded", isMealDiscarded);
         obj.put("isRetryable", isRetryable);
+        if (imageBase64 != null) {
+            obj.put("imageBase64", imageBase64);
+        }
         if (retryUserText != null) {
             obj.put("retryUserText", retryUserText);
         }
 
         if (proposedRecipe != null) {
             obj.put("proposedRecipe", proposedRecipe.toJsonObject());
+        }
+        if (proposedMealRecord != null) {
+            obj.put("proposedMealRecord", proposedMealRecord.toJsonObject());
         }
         return obj;
     }
@@ -178,6 +257,9 @@ public class ChatMessage {
             boolean isError = obj.optBoolean("isError", false);
             boolean isRecipeAdded = obj.optBoolean("isRecipeAdded", false);
             boolean isRecipeCancelled = obj.optBoolean("isRecipeCancelled", false);
+            boolean isMealSaved = obj.optBoolean("isMealSaved", false);
+            boolean isMealDiscarded = obj.optBoolean("isMealDiscarded", false);
+            String imageBase64 = obj.has("imageBase64") ? obj.getString("imageBase64") : null;
             boolean isRetryable = obj.optBoolean("isRetryable", false);
             String retryUserText = obj.has("retryUserText") ? obj.getString("retryUserText") : null;
 
@@ -190,7 +272,19 @@ public class ChatMessage {
                 }
             }
 
-            return new ChatMessage(id, sender, text, timestamp, isError, recipe, isRecipeAdded, isRecipeCancelled, isRetryable, retryUserText);
+            com.example.trigger_timer.model.MealRecord meal = null;
+            if (obj.has("proposedMealRecord")) {
+                try {
+                    meal = com.example.trigger_timer.model.MealRecord.fromJsonObject(obj.getJSONObject("proposedMealRecord"));
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to deserialize proposedMealRecord in ChatMessage", e);
+                }
+            }
+
+            return new ChatMessage(id, sender, text, timestamp, isError,
+                    recipe, isRecipeAdded, isRecipeCancelled,
+                    meal, isMealSaved, isMealDiscarded,
+                    imageBase64, isRetryable, retryUserText);
         } catch (Exception e) {
             Log.e(TAG, "Failed to parse ChatMessage from JSON", e);
             return null;

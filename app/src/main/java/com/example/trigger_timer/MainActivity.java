@@ -52,6 +52,7 @@ public class MainActivity extends AppCompatActivity implements
     private static final String TAG = "MainActivity";
 
     // UI Elements - Header Views
+    private ImageView btnOpenNutritionCalendar;
     private ImageView btnOpenRecipes;
     private ImageView btnOpenAiChat;
     private ImageView btnSettings;
@@ -152,6 +153,7 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void initViews() {
+        btnOpenNutritionCalendar = findViewById(R.id.btnOpenNutritionCalendar);
         btnOpenRecipes = findViewById(R.id.btnOpenRecipes);
         btnOpenAiChat = findViewById(R.id.btnOpenAiChat);
         btnSettings = findViewById(R.id.btnSettings);
@@ -194,6 +196,9 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void setupListeners() {
+        if (btnOpenNutritionCalendar != null) {
+            btnOpenNutritionCalendar.setOnClickListener(v -> openNutritionCalendarActivity());
+        }
         btnOpenRecipes.setOnClickListener(v -> openRecipeListActivity());
         btnOpenAiChat.setOnClickListener(v -> openAiChatActivity());
         cardRecipeBanner.setOnClickListener(v -> openRecipeListActivity());
@@ -422,6 +427,11 @@ public class MainActivity extends AppCompatActivity implements
         startActivity(intent);
     }
 
+    private void openNutritionCalendarActivity() {
+        Intent intent = new Intent(this, com.example.trigger_timer.ui.NutritionCalendarActivity.class);
+        startActivity(intent);
+    }
+
     private void applyNewDuration(int seconds) {
         timerManager.setDuration(seconds);
         tvDurationSelected.setText(seconds + "秒");
@@ -431,6 +441,7 @@ public class MainActivity extends AppCompatActivity implements
 
     private void showSettingsDialog() {
         String[] items = {
+                "食事・栄養カレンダー",
                 "Gemini AI 設定 (APIキー)",
                 "バイブレーション通知: " + (settingsManager.isVibrationEnabled() ? "ON" : "OFF"),
                 "サウンド通知: " + (settingsManager.isSoundEnabled() ? "ON" : "OFF"),
@@ -441,16 +452,18 @@ public class MainActivity extends AppCompatActivity implements
                 .setTitle("設定")
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) {
-                        new com.example.trigger_timer.ui.dialog.GeminiSettingsDialog(this, null).show();
+                        openNutritionCalendarActivity();
                     } else if (which == 1) {
+                        new com.example.trigger_timer.ui.dialog.GeminiSettingsDialog(this, null).show();
+                    } else if (which == 2) {
                         boolean newVal = !settingsManager.isVibrationEnabled();
                         settingsManager.setVibrationEnabled(newVal);
                         Toast.makeText(this, "バイブレーション: " + (newVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
-                    } else if (which == 2) {
+                    } else if (which == 3) {
                         boolean newVal = !settingsManager.isSoundEnabled();
                         settingsManager.setSoundEnabled(newVal);
                         Toast.makeText(this, "サウンド: " + (newVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
-                    } else if (which == 3) {
+                    } else if (which == 4) {
                         timerManager.reset();
                         syncTimerAndRecipeUI();
                         Toast.makeText(this, "タイマーをリセットしました", Toast.LENGTH_SHORT).show();

@@ -51,6 +51,7 @@ dependencies {
     implementation("org.jsoup:jsoup:1.17.2")
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20231013")
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
 }

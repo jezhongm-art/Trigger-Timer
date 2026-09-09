@@ -1,8 +1,12 @@
 package com.example.trigger_timer.ui.adapter;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Base64;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -14,6 +18,8 @@ import com.example.trigger_timer.R;
 import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.model.Exercise;
 import com.example.trigger_timer.model.ExerciseSetConfig;
+import com.example.trigger_timer.model.FoodItem;
+import com.example.trigger_timer.model.MealRecord;
 import com.example.trigger_timer.model.TrainingRecipe;
 import com.google.android.material.button.MaterialButton;
 
@@ -23,7 +29,7 @@ import java.util.Locale;
 
 /**
  * RecyclerView Adapter for displaying AI chat messages, AI-proposed TrainingRecipe cards,
- * and retryable system error cards.
+ * AI-proposed MealRecord cards, and retryable system error cards.
  */
 public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.MessageViewHolder> {
 
@@ -33,11 +39,27 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         default void onRetryMessage(String originalUserText) {}
     }
 
+    public interface OnMealProposalActionListener {
+        void onSaveMeal(ChatMessage message, MealRecord mealRecord);
+        void onEditMeal(ChatMessage message, MealRecord mealRecord);
+        void onDiscardMeal(ChatMessage message, MealRecord mealRecord);
+    }
+
     private final List<ChatMessage> messages = new ArrayList<>();
     private final OnRecipeProposalActionListener recipeActionListener;
+    private OnMealProposalActionListener mealActionListener;
 
     public ChatMessageAdapter(OnRecipeProposalActionListener listener) {
-        this.recipeActionListener = listener;
+        this(listener, null);
+    }
+
+    public ChatMessageAdapter(OnRecipeProposalActionListener recipeListener, OnMealProposalActionListener mealListener) {
+        this.recipeActionListener = recipeListener;
+        this.mealActionListener = mealListener;
+    }
+
+    public void setOnMealProposalActionListener(OnMealProposalActionListener listener) {
+        this.mealActionListener = listener;
     }
 
     public void setMessages(List<ChatMessage> newMessages) {
@@ -92,11 +114,34 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         holder.layoutUserMessage.setVisibility(View.GONE);
         holder.layoutSystemMessage.setVisibility(View.GONE);
         holder.layoutProposedRecipeCard.setVisibility(View.GONE);
+        holder.layoutProposedMealCard.setVisibility(View.GONE);
         holder.btnRetryMessage.setVisibility(View.GONE);
+        holder.ivUserAttachedPhoto.setVisibility(View.GONE);
 
         if (msg.getSender() == ChatMessage.Sender.USER) {
             holder.layoutUserMessage.setVisibility(View.VISIBLE);
-            holder.tvUserMessageText.setText(msg.getText());
+
+            if (msg.hasImage() && msg.getImageBase64() != null) {
+                try {
+                    byte[] decodedBytes = Base64.decode(msg.getImageBase64(), Base64.DEFAULT);
+                    Bitmap bitmap = BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length);
+                    if (bitmap != null) {
+                        holder.ivUserAttachedPhoto.setImageBitmap(bitmap);
+                        holder.ivUserAttachedPhoto.setVisibility(View.VISIBLE);
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            if (msg.getText() != null && !msg.getText().trim().isEmpty()) {
+                holder.tvUserMessageText.setText(msg.getText());
+                holder.tvUserMessageText.setVisibility(View.VISIBLE);
+            } else if (!msg.hasImage()) {
+                holder.tvUserMessageText.setText("");
+                holder.tvUserMessageText.setVisibility(View.VISIBLE);
+            } else {
+                holder.tvUserMessageText.setVisibility(View.GONE);
+            }
+
         } else if (msg.getSender() == ChatMessage.Sender.AI) {
             holder.layoutAiMessage.setVisibility(View.VISIBLE);
             holder.tvAiMessageText.setText(msg.getText());
@@ -138,6 +183,78 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
                     });
                 }
             }
+
+            // Bind Proposed Meal Card if present
+            if (msg.hasProposedMealRecord() && !msg.isMealDiscarded()) {
+                MealRecord meal = msg.getProposedMealRecord();
+                holder.layoutProposedMealCard.setVisibility(View.VISIBLE);
+
+                String mealTypeName = meal.getMealType() != null ? meal.getMealType().getDisplayName() : "食事";
+                holder.tvMealCardTitle.setText(mealTypeName + "の推定結果");
+
+                // Food breakdown
+                StringBuilder sbFoods = new StringBuilder();
+                if (meal.getFoodItems() != null && !meal.getFoodItems().isEmpty()) {
+                    for (FoodItem item : meal.getFoodItems()) {
+                        sbFoods.append("• ").append(item.getName());
+                        if (item.getPortion() != null && !item.getPortion().trim().isEmpty()) {
+                            sbFoods.append(" (").append(item.getPortion()).append(")");
+                        }
+                        if (item.getCalories() != null) {
+                            sbFoods.append(" - ").append(Math.round(item.getCalories())).append(" kcal");
+                        }
+                        sbFoods.append("\n");
+                    }
+                }
+                holder.tvMealCardFoods.setText(sbFoods.toString().trim());
+
+                // Calories
+                if (meal.getCalories() != null) {
+                    holder.tvMealCardCalories.setText(String.format(Locale.getDefault(), "%.0f kcal", meal.getCalories()));
+                } else {
+                    holder.tvMealCardCalories.setText("- kcal");
+                }
+
+                // Macros
+                String pStr = meal.getProtein() != null ? String.format(Locale.getDefault(), "%.1fg", meal.getProtein()) : "-";
+                String fStr = meal.getFat() != null ? String.format(Locale.getDefault(), "%.1fg", meal.getFat()) : "-";
+                String cStr = meal.getCarbs() != null ? String.format(Locale.getDefault(), "%.1fg", meal.getCarbs()) : "-";
+                holder.tvMealCardMacros.setText("P: " + pStr + " | F: " + fStr + " | C: " + cStr);
+
+                // Note
+                if (meal.getEstimationNote() != null && !meal.getEstimationNote().trim().isEmpty()) {
+                    holder.tvMealCardNote.setText(meal.getEstimationNote());
+                } else {
+                    holder.tvMealCardNote.setText("※AIによる推定値です。調味料や分量により前後します。");
+                }
+
+                if (msg.isMealSaved()) {
+                    holder.tvMealSavedBadge.setVisibility(View.VISIBLE);
+                    holder.layoutMealActionButtons.setVisibility(View.GONE);
+                } else {
+                    holder.tvMealSavedBadge.setVisibility(View.GONE);
+                    holder.layoutMealActionButtons.setVisibility(View.VISIBLE);
+
+                    holder.btnMealSave.setOnClickListener(v -> {
+                        if (mealActionListener != null) {
+                            mealActionListener.onSaveMeal(msg, meal);
+                        }
+                    });
+
+                    holder.btnMealEdit.setOnClickListener(v -> {
+                        if (mealActionListener != null) {
+                            mealActionListener.onEditMeal(msg, meal);
+                        }
+                    });
+
+                    holder.btnMealDiscard.setOnClickListener(v -> {
+                        if (mealActionListener != null) {
+                            mealActionListener.onDiscardMeal(msg, meal);
+                        }
+                    });
+                }
+            }
+
         } else if (msg.getSender() == ChatMessage.Sender.SYSTEM) {
             holder.layoutSystemMessage.setVisibility(View.VISIBLE);
             holder.tvSystemMessageText.setText(msg.getText());
@@ -199,8 +316,21 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         final MaterialButton btnCardCancelRecipe;
         final MaterialButton btnCardAddRecipe;
 
+        final CardView layoutProposedMealCard;
+        final TextView tvMealCardTitle;
+        final TextView tvMealSavedBadge;
+        final TextView tvMealCardFoods;
+        final TextView tvMealCardCalories;
+        final TextView tvMealCardMacros;
+        final TextView tvMealCardNote;
+        final LinearLayout layoutMealActionButtons;
+        final MaterialButton btnMealDiscard;
+        final MaterialButton btnMealEdit;
+        final MaterialButton btnMealSave;
+
         final LinearLayout layoutUserMessage;
         final TextView tvUserMessageText;
+        final ImageView ivUserAttachedPhoto;
 
         final LinearLayout layoutSystemMessage;
         final TextView tvSystemMessageText;
@@ -219,8 +349,21 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
             btnCardCancelRecipe = itemView.findViewById(R.id.btnCardCancelRecipe);
             btnCardAddRecipe = itemView.findViewById(R.id.btnCardAddRecipe);
 
+            layoutProposedMealCard = itemView.findViewById(R.id.layoutProposedMealCard);
+            tvMealCardTitle = itemView.findViewById(R.id.tvMealCardTitle);
+            tvMealSavedBadge = itemView.findViewById(R.id.tvMealSavedBadge);
+            tvMealCardFoods = itemView.findViewById(R.id.tvMealCardFoods);
+            tvMealCardCalories = itemView.findViewById(R.id.tvMealCardCalories);
+            tvMealCardMacros = itemView.findViewById(R.id.tvMealCardMacros);
+            tvMealCardNote = itemView.findViewById(R.id.tvMealCardNote);
+            layoutMealActionButtons = itemView.findViewById(R.id.layoutMealActionButtons);
+            btnMealDiscard = itemView.findViewById(R.id.btnMealDiscard);
+            btnMealEdit = itemView.findViewById(R.id.btnMealEdit);
+            btnMealSave = itemView.findViewById(R.id.btnMealSave);
+
             layoutUserMessage = itemView.findViewById(R.id.layoutUserMessage);
             tvUserMessageText = itemView.findViewById(R.id.tvUserMessageText);
+            ivUserAttachedPhoto = itemView.findViewById(R.id.ivUserAttachedPhoto);
 
             layoutSystemMessage = itemView.findViewById(R.id.layoutSystemMessage);
             tvSystemMessageText = itemView.findViewById(R.id.tvSystemMessageText);

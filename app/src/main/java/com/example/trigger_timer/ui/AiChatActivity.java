@@ -1,5 +1,10 @@
 package com.example.trigger_timer.ui;
 
+import android.app.DatePickerDialog;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.EditText;
@@ -9,6 +14,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.cardview.widget.CardView;
 import androidx.core.graphics.Insets;
@@ -21,24 +28,33 @@ import com.example.trigger_timer.R;
 import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.ai.ContextScope;
 import com.example.trigger_timer.ai.GeminiChatManager;
+import com.example.trigger_timer.ai.NutritionScope;
 import com.example.trigger_timer.ai.RecipeContextProvider;
 import com.example.trigger_timer.manager.RecipeManager;
+import com.example.trigger_timer.model.MealRecord;
 import com.example.trigger_timer.model.TrainingRecipe;
 import com.example.trigger_timer.ui.adapter.ChatMessageAdapter;
 import com.example.trigger_timer.ui.dialog.GeminiSettingsDialog;
+import com.example.trigger_timer.ui.dialog.MealEditDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.Calendar;
 import java.util.List;
+import java.util.Locale;
 
 public class AiChatActivity extends AppCompatActivity implements
         GeminiChatManager.ChatListener,
-        ChatMessageAdapter.OnRecipeProposalActionListener {
+        ChatMessageAdapter.OnRecipeProposalActionListener,
+        ChatMessageAdapter.OnMealProposalActionListener {
 
     private static final String TAG = "AiChatActivity";
 
     private ImageView btnBack;
     private TextView tvActiveContextSummary;
+    private ImageView btnOpenCalendar;
     private ImageView btnClearHistory;
     private ImageView btnGeminiSettings;
     private CardView cardScopeSelector;
@@ -48,6 +64,11 @@ public class AiChatActivity extends AppCompatActivity implements
     private RecyclerView rvChatMessages;
     private LinearLayout layoutLoadingBar;
     private TextView tvLoadingStatus;
+
+    private CardView layoutAttachedImagePreview;
+    private ImageView ivAttachedPreview;
+    private ImageView btnRemoveAttachedImage;
+    private ImageView btnAttachPhoto;
     private EditText etMessageInput;
     private ImageView btnSendMessage;
 
@@ -55,6 +76,15 @@ public class AiChatActivity extends AppCompatActivity implements
     private RecipeContextProvider contextProvider;
     private RecipeManager recipeManager;
     private ChatMessageAdapter chatAdapter;
+
+    private byte[] attachedPhotoBytes;
+
+    private final ActivityResultLauncher<String> photoPickerLauncher =
+            registerForActivityResult(new ActivityResultContracts.GetContent(), uri -> {
+                if (uri != null) {
+                    processSelectedImage(uri);
+                }
+            });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -116,6 +146,7 @@ public class AiChatActivity extends AppCompatActivity implements
     private void initViews() {
         btnBack = findViewById(R.id.btnBack);
         tvActiveContextSummary = findViewById(R.id.tvActiveContextSummary);
+        btnOpenCalendar = findViewById(R.id.btnOpenCalendar);
         btnClearHistory = findViewById(R.id.btnClearHistory);
         btnGeminiSettings = findViewById(R.id.btnGeminiSettings);
         cardScopeSelector = findViewById(R.id.cardScopeSelector);
@@ -125,12 +156,17 @@ public class AiChatActivity extends AppCompatActivity implements
         rvChatMessages = findViewById(R.id.rvChatMessages);
         layoutLoadingBar = findViewById(R.id.layoutLoadingBar);
         tvLoadingStatus = findViewById(R.id.tvLoadingStatus);
+
+        layoutAttachedImagePreview = findViewById(R.id.layoutAttachedImagePreview);
+        ivAttachedPreview = findViewById(R.id.ivAttachedPreview);
+        btnRemoveAttachedImage = findViewById(R.id.btnRemoveAttachedImage);
+        btnAttachPhoto = findViewById(R.id.btnAttachPhoto);
         etMessageInput = findViewById(R.id.etMessageInput);
         btnSendMessage = findViewById(R.id.btnSendMessage);
     }
 
     private void setupRecyclerView() {
-        chatAdapter = new ChatMessageAdapter(this);
+        chatAdapter = new ChatMessageAdapter(this, this);
         LinearLayoutManager layoutManager = new LinearLayoutManager(this);
         layoutManager.setStackFromEnd(true);
         rvChatMessages.setLayoutManager(layoutManager);
@@ -149,10 +185,28 @@ public class AiChatActivity extends AppCompatActivity implements
     private void setupListeners() {
         btnBack.setOnClickListener(v -> finish());
 
+        if (btnOpenCalendar != null) {
+            btnOpenCalendar.setOnClickListener(v -> {
+                Intent intent = new Intent(this, NutritionCalendarActivity.class);
+                startActivity(intent);
+            });
+        }
+
         btnGeminiSettings.setOnClickListener(v -> openGeminiSettings());
         btnSetupApiKeyBanner.setOnClickListener(v -> openGeminiSettings());
 
         cardScopeSelector.setOnClickListener(v -> showScopeSelectionDialog());
+
+        // Photo attachment
+        btnAttachPhoto.setOnClickListener(v -> {
+            try {
+                photoPickerLauncher.launch("image/*");
+            } catch (Exception e) {
+                Toast.makeText(this, "画像選択を起動できませんでした: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnRemoveAttachedImage.setOnClickListener(v -> clearAttachedPhoto());
 
         // Ensure bottom visibility when EditText gains focus
         etMessageInput.setOnFocusChangeListener((v, hasFocus) -> {
@@ -164,7 +218,7 @@ public class AiChatActivity extends AppCompatActivity implements
         btnClearHistory.setOnClickListener(v -> {
             new MaterialAlertDialogBuilder(this)
                     .setTitle("会話履歴のクリア")
-                    .setMessage("AIとの会話履歴と長期記憶をリセットしますか？")
+                    .setMessage("AIとの会話履歴と長期記憶をリセットしますか？\n(保存された食事記録は削除されません)")
                     .setPositiveButton("リセット", (dialog, which) -> {
                         chatManager.clearHistory();
                         chatAdapter.setMessages(chatManager.getMessageHistory());
@@ -176,7 +230,66 @@ public class AiChatActivity extends AppCompatActivity implements
         btnSendMessage.setOnClickListener(v -> sendMessage());
     }
 
+    private void processSelectedImage(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            Bitmap original = BitmapFactory.decodeStream(is);
+            if (original == null) {
+                Toast.makeText(this, "画像を読み込めませんでした", Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            // Downscale to max 1024x1024
+            int maxDim = 1024;
+            int width = original.getWidth();
+            int height = original.getHeight();
+            Bitmap scaled = original;
+
+            if (width > maxDim || height > maxDim) {
+                float ratio = Math.min((float) maxDim / width, (float) maxDim / height);
+                int targetW = Math.round(width * ratio);
+                int targetH = Math.round(height * ratio);
+                scaled = Bitmap.createScaledBitmap(original, targetW, targetH, true);
+            }
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos);
+            attachedPhotoBytes = baos.toByteArray();
+
+            ivAttachedPreview.setImageBitmap(scaled);
+            layoutAttachedImagePreview.setVisibility(View.VISIBLE);
+
+        } catch (Exception e) {
+            Toast.makeText(this, "画像の処理に失敗しました: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void clearAttachedPhoto() {
+        attachedPhotoBytes = null;
+        ivAttachedPreview.setImageDrawable(null);
+        layoutAttachedImagePreview.setVisibility(View.GONE);
+    }
+
     private void showScopeSelectionDialog() {
+        String[] sections = new String[]{
+                "🏋️ トレーニングレシピの参照設定",
+                "🍽️ 食事記録・栄養素の参照設定"
+        };
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("AIの参照対象を設定")
+                .setItems(sections, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which == 0) {
+                        showRecipeScopeDialog();
+                    } else {
+                        showNutritionScopeDialog();
+                    }
+                })
+                .setNegativeButton("キャンセル", null)
+                .show();
+    }
+
+    private void showRecipeScopeDialog() {
         TrainingRecipe currentRecipe = contextProvider.getCurrentRecipe();
         TrainingRecipe selectedRecipe = chatManager.getSelectedRecipe();
 
@@ -203,7 +316,7 @@ public class AiChatActivity extends AppCompatActivity implements
         }
 
         new MaterialAlertDialogBuilder(this)
-                .setTitle("AIの参照対象を選択")
+                .setTitle("レシピの参照設定")
                 .setSingleChoiceItems(options, currentSelection, (dialog, which) -> {
                     dialog.dismiss();
                     if (which == 0) {
@@ -218,6 +331,54 @@ public class AiChatActivity extends AppCompatActivity implements
                 })
                 .setNegativeButton("キャンセル", null)
                 .show();
+    }
+
+    private void showNutritionScopeDialog() {
+        NutritionScope currentScope = chatManager.getNutritionScope();
+        String selectedDate = chatManager.getSelectedNutritionDate();
+
+        String optionNone = "参照しない (OFF)";
+        String optionToday = "今日の食事記録を参照 (本日分のみ)";
+        String optionSpecific = (selectedDate != null)
+                ? "特定日の食事記録 (" + selectedDate + ")"
+                : "特定日の食事記録 (日付を選択...)";
+
+        String[] options = new String[]{optionToday, optionSpecific, optionNone};
+        int selectedIndex = 0;
+        if (currentScope == NutritionScope.SPECIFIC_DATE) {
+            selectedIndex = 1;
+        } else if (currentScope == NutritionScope.NONE) {
+            selectedIndex = 2;
+        }
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("食事記録の参照設定")
+                .setSingleChoiceItems(options, selectedIndex, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which == 0) {
+                        chatManager.setNutritionScope(NutritionScope.TODAY, null);
+                        updateContextSummary();
+                        Toast.makeText(this, "AIの参照対象を「今日の食事」に設定しました", Toast.LENGTH_SHORT).show();
+                    } else if (which == 1) {
+                        showDatePickerForNutritionScope();
+                    } else if (which == 2) {
+                        chatManager.setNutritionScope(NutritionScope.NONE, null);
+                        updateContextSummary();
+                        Toast.makeText(this, "食事記録の参照を解除しました", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("キャンセル", null)
+                .show();
+    }
+
+    private void showDatePickerForNutritionScope() {
+        Calendar cal = Calendar.getInstance();
+        new DatePickerDialog(this, (view, year, month, dayOfMonth) -> {
+            String dateStr = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth);
+            chatManager.setNutritionScope(NutritionScope.SPECIFIC_DATE, dateStr);
+            updateContextSummary();
+            Toast.makeText(this, "AIの参照対象を「" + dateStr + "の食事」に設定しました", Toast.LENGTH_SHORT).show();
+        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show();
     }
 
     private void showRecipePickerDialog() {
@@ -256,6 +417,15 @@ public class AiChatActivity extends AppCompatActivity implements
 
     private void sendMessage() {
         String input = etMessageInput.getText().toString().trim();
+
+        if (attachedPhotoBytes != null) {
+            byte[] photo = attachedPhotoBytes;
+            clearAttachedPhoto();
+            etMessageInput.setText("");
+            chatManager.sendPhotoMessage(photo, input);
+            return;
+        }
+
         if (input.isEmpty()) {
             return;
         }
@@ -278,21 +448,32 @@ public class AiChatActivity extends AppCompatActivity implements
 
     private void updateContextSummary() {
         ContextScope scope = chatManager.getContextScope();
+        String recipeText;
 
         if (scope == ContextScope.NONE) {
-            tvScopeSelectorText.setText("参照: なし (一般会話)");
-            tvActiveContextSummary.setText("参照: なし (一般知識モード)");
+            recipeText = "レシピ: なし";
         } else if (scope == ContextScope.SELECTED_RECIPE) {
             TrainingRecipe selected = chatManager.getSelectedRecipe();
             String name = (selected != null) ? selected.getName() : "未選択";
-            tvScopeSelectorText.setText("参照: " + name);
-            tvActiveContextSummary.setText("参照: " + name + " (選択レシピ)");
+            recipeText = "レシピ: " + name;
         } else {
             TrainingRecipe current = contextProvider.getCurrentRecipe();
             String currentName = (current != null) ? current.getName() : "未選択";
-            tvScopeSelectorText.setText("参照: 現在のレシピ (" + currentName + ")");
-            tvActiveContextSummary.setText("参照: " + currentName + " (現在のレシピ)");
+            recipeText = "レシピ: " + currentName;
         }
+
+        NutritionScope nScope = chatManager.getNutritionScope();
+        String mealText;
+        if (nScope == NutritionScope.TODAY) {
+            mealText = "食事: 今日";
+        } else if (nScope == NutritionScope.SPECIFIC_DATE && chatManager.getSelectedNutritionDate() != null) {
+            mealText = "食事: " + chatManager.getSelectedNutritionDate();
+        } else {
+            mealText = "食事: なし";
+        }
+
+        tvScopeSelectorText.setText(recipeText + "  |  " + mealText);
+        tvActiveContextSummary.setText(recipeText + " / " + mealText);
     }
 
     @Override
@@ -311,9 +492,10 @@ public class AiChatActivity extends AppCompatActivity implements
     @Override
     public void onLoadingStateChanged(boolean isLoading) {
         layoutLoadingBar.setVisibility(isLoading ? View.VISIBLE : View.GONE);
-        tvLoadingStatus.setText("AIが回答を作成中...");
+        tvLoadingStatus.setText(attachedPhotoBytes != null ? "AIが食事写真を分析中..." : "AIが回答を作成中...");
         btnSendMessage.setEnabled(!isLoading);
         etMessageInput.setEnabled(!isLoading);
+        btnAttachPhoto.setEnabled(!isLoading);
     }
 
     @Override
@@ -389,5 +571,33 @@ public class AiChatActivity extends AppCompatActivity implements
     @Override
     public void onRetryMessage(String originalUserText) {
         chatManager.retryMessage(originalUserText);
+    }
+
+    // --- OnMealProposalActionListener Callbacks ---
+
+    @Override
+    public void onSaveMeal(ChatMessage message, MealRecord mealRecord) {
+        if (mealRecord == null) return;
+        chatManager.saveProposedMeal(message, mealRecord, savedMeal -> {
+            Toast.makeText(this, "食事記録に保存しました", Toast.LENGTH_SHORT).show();
+            updateContextSummary();
+        });
+    }
+
+    @Override
+    public void onEditMeal(ChatMessage message, MealRecord mealRecord) {
+        if (mealRecord == null) return;
+        new MealEditDialog(this, mealRecord.getDateString(), mealRecord, updatedMeal -> {
+            chatManager.saveProposedMeal(message, updatedMeal, savedMeal -> {
+                Toast.makeText(this, "編集した食事記録を保存しました", Toast.LENGTH_SHORT).show();
+                updateContextSummary();
+            });
+        }).show();
+    }
+
+    @Override
+    public void onDiscardMeal(ChatMessage message, MealRecord mealRecord) {
+        chatManager.discardProposedMeal(message);
+        Toast.makeText(this, "食事の提案を破棄しました", Toast.LENGTH_SHORT).show();
     }
 }

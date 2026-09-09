@@ -63,6 +63,17 @@
             android:orientation="horizontal">
 
             <ImageView
+                android:id="@+id/btnOpenCalendar"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Calendar"
+                android:padding="7dp"
+                android:src="@drawable/ic_calendar"
+                app:tint="@color/accent_cyan" />
+
+            <ImageView
                 android:id="@+id/btnClearHistory"
                 android:layout_width="36dp"
                 android:layout_height="36dp"
@@ -238,7 +249,7 @@
         android:paddingEnd="16dp"
         android:paddingBottom="4dp"
         android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/layoutInputBar">
+        app:layout_constraintBottom_toTopOf="@id/layoutBottomContainer">
 
         <ProgressBar
             style="?android:attr/progressBarStyleSmall"
@@ -251,60 +262,121 @@
             android:id="@+id/tvLoadingStatus"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="AIがレシピを確認して回答を作成中..."
+            android:text="AIが回答を作成中..."
             android:textColor="@color/accent_cyan"
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Bottom Input Bar -->
-    <androidx.cardview.widget.CardView
-        android:id="@+id/layoutInputBar"
+    <!-- Bottom Input Container -->
+    <LinearLayout
+        android:id="@+id/layoutBottomContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_marginEnd="12dp"
-        android:layout_marginBottom="12dp"
-        app:cardBackgroundColor="@color/bg_card"
-        app:cardCornerRadius="24dp"
-        app:cardElevation="0dp"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:strokeColor="@color/card_stroke"
-        app:strokeWidth="1dp">
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="12dp"
+        app:layout_constraintBottom_toBottomOf="parent">
 
-        <LinearLayout
+        <!-- Attached Photo Preview (Visible when user selects a photo) -->
+        <androidx.cardview.widget.CardView
+            android:id="@+id/layoutAttachedImagePreview"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_marginBottom="6dp"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/bg_card_secondary"
+            app:cardCornerRadius="12dp"
+            app:cardElevation="2dp"
+            app:strokeColor="@color/accent_cyan"
+            app:strokeWidth="1dp">
+
+            <RelativeLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:padding="4dp">
+
+                <ImageView
+                    android:id="@+id/ivAttachedPreview"
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
+                    android:adjustViewBounds="true"
+                    android:scaleType="centerCrop" />
+
+                <ImageView
+                    android:id="@+id/btnRemoveAttachedImage"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_alignTop="@id/ivAttachedPreview"
+                    android:layout_alignEnd="@id/ivAttachedPreview"
+                    android:background="@drawable/bg_circle_icon"
+                    android:backgroundTint="@color/bg_card"
+                    android:contentDescription="Remove photo"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_close"
+                    app:tint="@color/accent_red" />
+            </RelativeLayout>
+        </androidx.cardview.widget.CardView>
+
+        <!-- Bottom Input Bar -->
+        <androidx.cardview.widget.CardView
+            android:id="@+id/layoutInputBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="16dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="6dp"
-            android:paddingBottom="4dp">
+            app:cardBackgroundColor="@color/bg_card"
+            app:cardCornerRadius="24dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/card_stroke"
+            app:strokeWidth="1dp">
 
-            <EditText
-                android:id="@+id/etMessageInput"
-                android:layout_width="0dp"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:background="@null"
-                android:hint="今日のメニューや休憩について質問..."
-                android:inputType="textCapSentences|textMultiLine"
-                android:maxLines="4"
-                android:minHeight="42dp"
-                android:textColor="@color/text_primary"
-                android:textColorHint="@color/text_secondary"
-                android:textSize="14sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="4dp">
 
-            <ImageView
-                android:id="@+id/btnSendMessage"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_circle_icon"
-                android:contentDescription="Send"
-                android:padding="9dp"
-                android:src="@drawable/ic_send"
-                app:tint="@color/accent_cyan" />
-        </LinearLayout>
-    </androidx.cardview.widget.CardView>
+                <ImageView
+                    android:id="@+id/btnAttachPhoto"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Attach Food Photo"
+                    android:padding="7dp"
+                    android:src="@drawable/ic_photo_camera"
+                    app:tint="@color/accent_cyan" />
+
+                <EditText
+                    android:id="@+id/etMessageInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@null"
+                    android:hint="メッセージ、または食事写真について質問..."
+                    android:inputType="textCapSentences|textMultiLine"
+                    android:maxLines="4"
+                    android:minHeight="42dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_secondary"
+                    android:textSize="14sp" />
+
+                <ImageView
+                    android:id="@+id/btnSendMessage"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_circle_icon"
+                    android:contentDescription="Send"
+                    android:padding="9dp"
+                    android:src="@drawable/ic_send"
+                    app:tint="@color/accent_cyan" />
+            </LinearLayout>
+        </androidx.cardview.widget.CardView>
+
+    </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -30,28 +30,81 @@ public class GeminiPromptBuilder {
     }
 
     /**
-     * Builds the system instruction for normal text chat (plain text response, no JSON schema forced).
+     * Builds instruction prompt for food photo nutritional analysis using Structured Output JSON.
+     */
+    public static String buildFoodPhotoAnalysisPrompt(String userNote) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("添付された食事の写真を解析し、料理名、食事区分（朝食/昼食/夕食/間食/その他）、および主要な栄養素（カロリー、PFC、可能なら食物繊維・糖質・塩分）を推定してください。\n\n");
+        sb.append("【解析ルール】\n");
+        sb.append("1. 写真から推定される食品ごとに、名前と推定分量（gや個数）、カロリー、タンパク質、脂質、炭水化物を計算してください。\n");
+        sb.append("2. 写真からは調味料や調理油の正確な量、食材の正確な重量は分からないため、断定的な表現は避け、一般的な標準レシピに基づく『推定値』として計算してください。\n");
+        sb.append("3. 写真から判別不能な栄養素や不明な項目は無理に創作せず null としてください。\n");
+        sb.append("4. 絵文字は一切使用しないでください。\n");
+        sb.append("5. 必ず以下のJSON形式のみを出力してください（Markdownコードブロックなし、プレーンなJSON形式）。\n\n");
+        sb.append("{\n");
+        sb.append("  \"action\": \"analyze_meal\",\n");
+        sb.append("  \"message\": \"推定した食事の概要と栄養面のアドバイス（絵文字なし）\",\n");
+        sb.append("  \"meal\": {\n");
+        sb.append("    \"name\": \"推定される食事名\",\n");
+        sb.append("    \"mealType\": \"LUNCH\",\n");
+        sb.append("    \"calories\": 650.0,\n");
+        sb.append("    \"protein\": 45.0,\n");
+        sb.append("    \"fat\": 15.0,\n");
+        sb.append("    \"carbohydrates\": 70.0,\n");
+        sb.append("    \"fiber\": 4.5,\n");
+        sb.append("    \"sugar\": 65.0,\n");
+        sb.append("    \"salt\": 1.2,\n");
+        sb.append("    \"estimationNote\": \"AIによる推定値です。調味料や正確な分量により前後します。\",\n");
+        sb.append("    \"foodItems\": [\n");
+        sb.append("      { \"name\": \"ご飯\", \"portion\": \"200g\", \"calories\": 330.0, \"protein\": 5.0, \"fat\": 0.6, \"carbohydrates\": 74.0 },\n");
+        sb.append("      { \"name\": \"鶏胸肉\", \"portion\": \"150g\", \"calories\": 165.0, \"protein\": 34.5, \"fat\": 2.3, \"carbohydrates\": 0.0 }\n");
+        sb.append("    ]\n");
+        sb.append("  }\n");
+        sb.append("}\n");
+
+        if (userNote != null && !userNote.trim().isEmpty()) {
+            sb.append("\n【ユーザーからの補足情報】\n").append(userNote.trim()).append("\nこの補足情報を優先して推定値を反映してください。\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Builds the system instruction for normal text chat (backward-compatible overload).
      */
     public static String buildSystemInstruction(ContextScope scope,
                                                 TrainingRecipe targetRecipe,
                                                 ConversationMemory longTermMemory) {
+        return buildSystemInstruction(scope, targetRecipe, longTermMemory, NutritionScope.NONE, null);
+    }
+
+    /**
+     * Builds the system instruction for normal text chat with dual recipe and nutrition context support.
+     */
+    public static String buildSystemInstruction(ContextScope scope,
+                                                TrainingRecipe targetRecipe,
+                                                ConversationMemory longTermMemory,
+                                                NutritionScope nutritionScope,
+                                                String nutritionContextText) {
         StringBuilder sb = new StringBuilder();
 
         // 1. Core Role & System Instructions
-        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです（Gemini 3.8 Flash連携）。\n");
-        if (scope == ContextScope.NONE) {
+        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニング・栄養アドバイザーAIです（Gemini 3.8 Flash連携）。\n");
+        if (scope == ContextScope.NONE && (nutritionScope == NutritionScope.NONE || nutritionContextText == null || nutritionContextText.isEmpty())) {
             sb.append("トレーニング理論、筋トレのフォーム、ウォーミングアップ、栄養、休養などについて専門的かつ分かりやすく回答を行ってください。\n\n");
         } else {
-            sb.append("ユーザーが参照しているトレーニングレシピの構造（種目名、セット数、インターバル秒数）を正確に理解して回答を行ってください。\n\n");
+            sb.append("ユーザーが参照しているトレーニングレシピや食事記録の内容を正確に理解して回答を行ってください。\n\n");
         }
 
         sb.append("【回答ルール】\n");
         if (scope != ContextScope.NONE && targetRecipe != null) {
             sb.append("1. 参照レシピデータ（種目名、種目数、セット数、インターバル時間）の質問には、登録内容に忠実に正確に答えてください。\n");
         }
-        sb.append("2. 【重要】アプリには「回数 (reps)」「重量 (kg)」「PR」「過去記録」「カロリー」等は保存されていません。登録外の情報を推測・創作してはいけません。質問されたら「回数や重量は登録されていません」と明答してください。\n");
-        sb.append("3. 一般論を述べる場合は「一般的には〜」と補足してください。絵文字は使用しないでください。\n");
-        sb.append("4. 回答は自然な日本語テキストで丁寧かつ簡潔に出力してください（JSONなどのコード形式で出力しないでください）。\n\n");
+        sb.append("2. 【重要】アプリの筋トレタイマー記録には「回数 (reps)」「重量 (kg)」「PR」「過去記録」等は保存されていません。登録外の筋トレ情報を推測・創作してはいけません。質問されたら「回数や重量は登録されていません」と明答してください。\n");
+        if (nutritionScope != NutritionScope.NONE && nutritionContextText != null && !nutritionContextText.isEmpty()) {
+            sb.append("3. 【食事記録の参照】提供されている【参照中の食事記録データ】について質問された場合、その登録内容・推定値に忠実に正確に回答してください。登録されていない過去データや他日の食事を推測・創作してはいけません。\n");
+        }
+        sb.append("4. 一般論を述べる場合は「一般的には〜」と補足してください。絵文字は使用しないでください。\n");
+        sb.append("5. 回答は自然な日本語テキストで丁寧かつ簡潔に出力してください（JSONなどのコード形式で出力しないでください）。\n\n");
 
         // 2. Scoped Recipe Context Data (Only when scope is NOT NONE and recipe is present)
         if (scope != ContextScope.NONE && targetRecipe != null) {
@@ -59,7 +112,13 @@ public class GeminiPromptBuilder {
             sb.append(formatCompactRecipe(targetRecipe)).append("\n");
         }
 
-        // 3. Long-term Memory & Compressed History
+        // 3. Scoped Nutrition Context Data (Only when nutritionScope is NOT NONE and data exists)
+        if (nutritionScope != NutritionScope.NONE && nutritionContextText != null && !nutritionContextText.isEmpty()) {
+            sb.append("【参照中の食事記録データ】\n");
+            sb.append(nutritionContextText.trim()).append("\n\n");
+        }
+
+        // 4. Long-term Memory & Compressed History
         if (longTermMemory != null && !longTermMemory.isEmpty()) {
             sb.append(longTermMemory.toPromptContextText()).append("\n");
         }

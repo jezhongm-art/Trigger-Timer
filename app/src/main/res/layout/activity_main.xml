@@ -47,6 +47,18 @@
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
+                    <!-- Nutrition Calendar Button -->
+                    <ImageView
+                        android:id="@+id/btnOpenNutritionCalendar"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="Nutrition Calendar"
+                        android:padding="6dp"
+                        android:src="@drawable/ic_calendar"
+                        app:tint="@color/accent_cyan" />
+
                     <!-- AI Training Assistant Button -->
                     <ImageView
                         android:id="@+id/btnOpenAiChat"
