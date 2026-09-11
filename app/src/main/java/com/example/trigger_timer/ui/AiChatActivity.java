@@ -1,12 +1,17 @@
 package com.example.trigger_timer.ui;
 
 import android.app.DatePickerDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -270,23 +275,59 @@ public class AiChatActivity extends AppCompatActivity implements
     }
 
     private void showScopeSelectionDialog() {
-        String[] sections = new String[]{
-                "🏋️ トレーニングレシピの参照設定",
-                "🍽️ 食事記録・栄養素の参照設定"
-        };
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        View dialogView = getLayoutInflater().inflate(R.layout.dialog_ai_context_scope, null);
+        dialog.setContentView(dialogView);
 
-        new MaterialAlertDialogBuilder(this)
-                .setTitle("AIの参照対象を設定")
-                .setItems(sections, (dialog, which) -> {
-                    dialog.dismiss();
-                    if (which == 0) {
-                        showRecipeScopeDialog();
-                    } else {
-                        showNutritionScopeDialog();
-                    }
-                })
-                .setNegativeButton("キャンセル", null)
-                .show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92);
+            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+
+        TextView tvRecipeStatus = dialogView.findViewById(R.id.tvRecipeScopeStatus);
+        TextView tvNutritionStatus = dialogView.findViewById(R.id.tvNutritionScopeStatus);
+        View cardRecipe = dialogView.findViewById(R.id.cardScopeRecipe);
+        View cardNutrition = dialogView.findViewById(R.id.cardScopeNutrition);
+        View btnClose = dialogView.findViewById(R.id.btnCloseScopeDialog);
+
+        // Populate current statuses
+        ContextScope scope = chatManager.getContextScope();
+        if (scope == ContextScope.NONE) {
+            tvRecipeStatus.setText("参照しない (一般知識・通常会話)");
+        } else if (scope == ContextScope.SELECTED_RECIPE) {
+            TrainingRecipe sel = chatManager.getSelectedRecipe();
+            tvRecipeStatus.setText(sel != null ? "選択中: " + sel.getName() : "レシピを選択中");
+        } else {
+            TrainingRecipe cur = contextProvider.getCurrentRecipe();
+            tvRecipeStatus.setText(cur != null ? "現在のレシピ (" + cur.getName() + ")" : "現在のレシピ (未選択)");
+        }
+
+        NutritionScope nScope = chatManager.getNutritionScope();
+        if (nScope == NutritionScope.TODAY) {
+            tvNutritionStatus.setText("今日の食事記録 (本日分のみ)");
+        } else if (nScope == NutritionScope.SPECIFIC_DATE && chatManager.getSelectedNutritionDate() != null) {
+            tvNutritionStatus.setText("特定日: " + chatManager.getSelectedNutritionDate());
+        } else {
+            tvNutritionStatus.setText("参照しない (OFF)");
+        }
+
+        cardRecipe.setOnClickListener(v -> {
+            dialog.dismiss();
+            showRecipeScopeDialog();
+        });
+
+        cardNutrition.setOnClickListener(v -> {
+            dialog.dismiss();
+            showNutritionScopeDialog();
+        });
+
+        if (btnClose != null) {
+            btnClose.setOnClickListener(v -> dialog.dismiss());
+        }
+
+        dialog.show();
     }
 
     private void showRecipeScopeDialog() {
@@ -316,15 +357,17 @@ public class AiChatActivity extends AppCompatActivity implements
         }
 
         new MaterialAlertDialogBuilder(this)
-                .setTitle("レシピの参照設定")
+                .setTitle("トレーニングレシピの参照設定")
                 .setSingleChoiceItems(options, currentSelection, (dialog, which) -> {
                     dialog.dismiss();
                     if (which == 0) {
                         chatManager.setContextScope(ContextScope.CURRENT_RECIPE);
                         updateContextSummary();
+                        Toast.makeText(this, "参照対象: 現在のレシピに設定しました", Toast.LENGTH_SHORT).show();
                     } else if (which == 1) {
                         chatManager.setContextScope(ContextScope.NONE);
                         updateContextSummary();
+                        Toast.makeText(this, "トレーニングレシピの参照を解除しました", Toast.LENGTH_SHORT).show();
                     } else if (which == 2) {
                         showRecipePickerDialog();
                     }
@@ -352,7 +395,7 @@ public class AiChatActivity extends AppCompatActivity implements
         }
 
         new MaterialAlertDialogBuilder(this)
-                .setTitle("食事記録の参照設定")
+                .setTitle("食事記録・栄養素の参照設定")
                 .setSingleChoiceItems(options, selectedIndex, (dialog, which) -> {
                     dialog.dismiss();
                     if (which == 0) {
@@ -487,6 +530,9 @@ public class AiChatActivity extends AppCompatActivity implements
     @Override
     public void onMessageUpdated(ChatMessage message) {
         chatAdapter.updateMessage(message);
+        if (chatAdapter.getItemCount() > 0) {
+            rvChatMessages.post(() -> rvChatMessages.scrollToPosition(chatAdapter.getItemCount() - 1));
+        }
     }
 
     @Override
