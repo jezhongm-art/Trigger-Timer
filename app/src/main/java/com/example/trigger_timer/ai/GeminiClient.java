@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.util.Log;
 
 import com.example.trigger_timer.manager.GeminiKeyManager;
+import com.example.trigger_timer.manager.GeminiModelManager;
 import com.example.trigger_timer.model.ApiKeyEntry;
 import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.ai.model.ConversationMemory;
@@ -46,16 +47,16 @@ import okhttp3.OkHttpClient;
 
 /**
  * Robust Gemini 3.8 Flash Client with Google GenAI SDK:
- * - Supports multiple API keys with thread-safe auto-rotation on 429 / Quota Exhaustion
- * - Caches SDK Client instances per API key to prevent memory leaks and overhead
- * - Differentiates 429 (rotatable) from 400, 401, 403, and network errors (non-rotatable)
- * - Centralizes transient retry (HTTP 503 / timeout) per key
- * - Strictly guarantees bounded retries up to the number of registered & enabled keys
+ * - Supports 5-tier fallback hierarchy: 3.8 -> 3.7 -> 3.6 -> 3.5 -> 2.5
+ * - Integrates with thread-safe multi-key auto-rotation on 429 / Quota Exhaustion
+ * - Prioritizes key rotation within the same model to preserve Gemini 3.8 Flash
+ * - Falls back to lower models only when the current model cannot be used across all keys
+ * - Restores Gemini 3.8 Flash on next requests once temporary cooldown expires
  */
 public class GeminiClient {
     private static final String TAG = "GeminiClient";
 
-    public static final String GEMINI_MODEL = "gemini-3.8-flash";
+    public static final String GEMINI_MODEL = GeminiModelManager.PRIMARY_MODEL;
 
     private static final int MAX_TRANSIENT_RETRIES = 1;
     private static final long INITIAL_RETRY_DELAY_MS = 1500L;
@@ -66,12 +67,14 @@ public class GeminiClient {
     private final Map<String, Client> clientCache = new ConcurrentHashMap<>();
 
     private GeminiKeyManager keyManager;
+    private GeminiModelManager modelManager = GeminiModelManager.getInstance();
 
     public interface GeminiCallback {
         void onSuccess(String responseText);
         void onError(String errorMessage);
         default void onRetry(int attempt, int maxRetries, long delayMs) {}
         default void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {}
+        default void onModelFallback(String fromModel, String toModel, String reason) {}
     }
 
     public interface TestConnectionCallback {
@@ -85,6 +88,11 @@ public class GeminiClient {
     }
 
     @FunctionalInterface
+    public interface ContentCallableWithModel {
+        GenerateContentResponse call(Client client, String rawKey, String model) throws Exception;
+    }
+
+    @FunctionalInterface
     private interface ContentCallable {
         GenerateContentResponse call(Client client, String rawKey) throws Exception;
     }
@@ -93,14 +101,23 @@ public class GeminiClient {
         if (context != null) {
             this.keyManager = GeminiKeyManager.getInstance(context);
         }
+        this.modelManager = GeminiModelManager.getInstance();
     }
 
     public GeminiClient() {
-        // Fallback default constructor
+        this.modelManager = GeminiModelManager.getInstance();
     }
 
     public void setKeyManager(GeminiKeyManager keyManager) {
         this.keyManager = keyManager;
+    }
+
+    public void setModelManager(GeminiModelManager modelManager) {
+        this.modelManager = modelManager;
+    }
+
+    public GeminiModelManager getModelManager() {
+        return modelManager;
     }
 
     /**
@@ -141,6 +158,9 @@ public class GeminiClient {
     /**
      * Minimal connection test for an arbitrary raw API key (for verification before saving).
      */
+    /**
+     * Connection test for an API key. Attempts PRIMARY_MODEL first, falling back to lower models if needed.
+     */
     public void testConnection(String apiKey, TestConnectionCallback callback) {
         if (apiKey == null || apiKey.trim().isEmpty()) {
             if (callback != null) {
@@ -151,55 +171,67 @@ public class GeminiClient {
 
         executor.execute(() -> {
             long startTime = System.currentTimeMillis();
-            try {
-                Client client = getOrInitClient(apiKey);
-                if (client == null) {
+            List<String> modelsToTest = (modelManager != null) ? modelManager.getCandidateModels() : Collections.singletonList(GEMINI_MODEL);
+            for (int i = 0; i < modelsToTest.size(); i++) {
+                String model = modelsToTest.get(i);
+                try {
+                    Client client = getOrInitClient(apiKey);
+                    if (client == null) {
+                        if (callback != null) {
+                            mainHandler.post(() -> callback.onError(0, "Clientの初期化に失敗しました。"));
+                        }
+                        return;
+                    }
+
+                    Log.i(TAG, "[GeminiModel] test_connection_start: model=" + model);
+
+                    GenerateContentConfig config = GenerateContentConfig.builder()
+                            .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
+                            .build();
+
+                    GenerateContentResponse response = client.models.generateContent(
+                            model,
+                            "Hello",
+                            config
+                    );
+
+                    long durationMs = System.currentTimeMillis() - startTime;
+                    if (response != null && response.text() != null) {
+                        Log.i(TAG, "[GeminiModel] test_connection_success: model=" + model + ", elapsedMs=" + durationMs);
+                        if (callback != null) {
+                            final String msg = GeminiModelManager.PRIMARY_MODEL.equals(model)
+                                    ? "Gemini 3.8 Flash への接続に成功しました（正常）"
+                                    : "Gemini 3.8 Flashが一時的に利用不可のため、Fallbackモデル（" + model + "）で接続確認しました。";
+                            mainHandler.post(() -> callback.onSuccess(msg));
+                        }
+                        return;
+                    } else {
+                        Log.w(TAG, "[GeminiModel] test_connection_empty: model=" + model + ", elapsedMs=" + durationMs);
+                        if (callback != null) {
+                            mainHandler.post(() -> callback.onError(0, "Geminiから空のレスポンスを受信しました。"));
+                        }
+                        return;
+                    }
+                } catch (Exception e) {
+                    int code = extractStatusCode(e);
+                    if (i < modelsToTest.size() - 1 && GeminiModelManager.isModelFallbackEligible(e)) {
+                        Log.w(TAG, "[GeminiModel] test_connection_fallback: model=" + model + " failed (code=" + code + "), trying next model.");
+                        continue;
+                    }
+                    long durationMs = System.currentTimeMillis() - startTime;
+                    String msg = classifyExceptionMessage(e);
+                    Log.e(TAG, "[GeminiModel] test_connection_failure: model=" + model + ", elapsedMs=" + durationMs + ", code=" + code, e);
                     if (callback != null) {
-                        mainHandler.post(() -> callback.onError(0, "Clientの初期化に失敗しました。"));
+                        mainHandler.post(() -> callback.onError(code, msg));
                     }
                     return;
-                }
-
-                Log.i(TAG, "[Gemini] test_connection_start: model=" + GEMINI_MODEL);
-
-                GenerateContentConfig config = GenerateContentConfig.builder()
-                        .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
-                        .build();
-
-                GenerateContentResponse response = client.models.generateContent(
-                        GEMINI_MODEL,
-                        "Hello",
-                        config
-                );
-
-                long durationMs = System.currentTimeMillis() - startTime;
-                if (response != null && response.text() != null) {
-                    Log.i(TAG, "[Gemini] test_connection_success: elapsedMs=" + durationMs);
-                    if (callback != null) {
-                        mainHandler.post(() -> callback.onSuccess("Gemini 3.8 Flash への接続に成功しました（正常）"));
-                    }
-                } else {
-                    Log.w(TAG, "[Gemini] test_connection_empty: elapsedMs=" + durationMs);
-                    if (callback != null) {
-                        mainHandler.post(() -> callback.onError(0, "Geminiから空のレスポンスを受信しました。"));
-                    }
-                }
-            } catch (Exception e) {
-                long durationMs = System.currentTimeMillis() - startTime;
-                int code = extractStatusCode(e);
-                String msg = classifyExceptionMessage(e);
-                Throwable root = getRootCause(e);
-                Log.e(TAG, String.format("[Gemini] test_connection_failure: exception=%s, message=%s, rootCause=%s, elapsedMs=%d, statusCode=%d",
-                        e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), durationMs, code), e);
-                if (callback != null) {
-                    mainHandler.post(() -> callback.onError(code, msg));
                 }
             }
         });
     }
 
     /**
-     * Sends a conversational chat request to Gemini 3.8 Flash with automatic multi-key rotation on 429.
+     * Sends a conversational chat request to Gemini with automatic key rotation and model fallback.
      */
     public void generateChatContent(String systemInstruction,
                                     List<ChatMessage> conversationHistory,
@@ -221,9 +253,9 @@ public class GeminiClient {
         int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
         boolean hasRecipe = (systemInstruction != null && systemInstruction.contains("参照中のトレーニングレシピ"));
 
-        executeWithRotation(
+        executeWithModelFallbackAndKeyRotation(
                 "chat",
-                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
                 callback,
                 System.currentTimeMillis(),
                 estTokens,
@@ -244,7 +276,7 @@ public class GeminiClient {
     }
 
     /**
-     * Sends a recipe generation request with Structured Output JSON and automatic multi-key rotation on 429.
+     * Sends a recipe generation request with Structured Output JSON, automatic key rotation and model fallback.
      */
     public void generateRecipeContent(String systemInstruction,
                                       List<ChatMessage> conversationHistory,
@@ -266,9 +298,9 @@ public class GeminiClient {
         GenerateContentConfig config = configBuilder.build();
         int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
 
-        executeWithRotation(
+        executeWithModelFallbackAndKeyRotation(
                 "recipe",
-                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
                 callback,
                 System.currentTimeMillis(),
                 estTokens,
@@ -289,8 +321,8 @@ public class GeminiClient {
     }
 
     /**
-     * Sends a natural language meal analysis request with Structured Output JSON
-     * and automatic multi-key rotation on 429.
+     * Sends a natural language meal analysis request with Structured Output JSON,
+     * automatic key rotation and model fallback.
      */
     public void generateMealAnalysisContent(String systemInstruction,
                                             List<ChatMessage> conversationHistory,
@@ -312,9 +344,9 @@ public class GeminiClient {
         GenerateContentConfig config = configBuilder.build();
         int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
 
-        executeWithRotation(
+        executeWithModelFallbackAndKeyRotation(
                 "meal_analysis",
-                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
                 callback,
                 System.currentTimeMillis(),
                 estTokens,
@@ -324,8 +356,8 @@ public class GeminiClient {
     }
 
     /**
-     * Sends a food photo multimodal analysis request with Structured Output JSON
-     * and automatic multi-key rotation on 429.
+     * Sends a food photo multimodal analysis request with Structured Output JSON,
+     * automatic key rotation and model fallback.
      */
     public void analyzeFoodPhoto(byte[] imageBytes,
                                  String mimeType,
@@ -353,9 +385,9 @@ public class GeminiClient {
         GenerateContentConfig config = configBuilder.build();
         int estTokens = 1500;
 
-        executeWithRotation(
+        executeWithModelFallbackAndKeyRotation(
                 "food_photo_analysis",
-                (client, rawKey) -> executeWithRetry(client, GEMINI_MODEL, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
                 callback,
                 System.currentTimeMillis(),
                 estTokens,
@@ -365,15 +397,22 @@ public class GeminiClient {
     }
 
     /**
-     * Core execution pipeline with automatic API key rotation on 429 / Quota Exhaustion.
+     * Core execution pipeline combining 5-tier linear model fallback with API key rotation:
+     * 1. Iterates through candidate models (3.8 -> 3.7 -> 3.6 -> 3.5 -> 2.5).
+     * 2. For each model, attempts all available enabled API keys in round-robin fashion.
+     * 3. On 429: Rotates API keys on the SAME model first to preserve 3.8 / higher models.
+     * 4. On 503 / Timeout: Executes transient retry on same key, then key rotation, and only falls back if all keys fail.
+     * 5. On 404 Model Not Found: Directly transitions to next model.
+     * 6. On Application bugs (400 Bad Request, NPE, etc.) or Network offline: Terminates immediately without fallback.
+     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts back to 3.8 when cooldown expires.
      */
-    private void executeWithRotation(String operationName,
-                                    ContentCallable callable,
-                                    GeminiCallback callback,
-                                    long startTime,
-                                    int estTokens,
-                                    boolean hasRecipeContext,
-                                    int historyCount) {
+    public void executeWithModelFallbackAndKeyRotation(String operationName,
+                                                       ContentCallableWithModel callable,
+                                                       GeminiCallback callback,
+                                                       long startTime,
+                                                       int estTokens,
+                                                       boolean hasRecipeContext,
+                                                       int historyCount) {
 
         if (keyManager == null || !keyManager.hasValidKey()) {
             postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。");
@@ -381,95 +420,224 @@ public class GeminiClient {
         }
 
         executor.execute(() -> {
-            Set<String> triedKeyIds = new HashSet<>();
+            List<String> candidateModels = (modelManager != null)
+                    ? modelManager.getCandidateModels()
+                    : Collections.singletonList(GEMINI_MODEL);
+
             int availableKeyCount = keyManager.getEnabledKeyCount();
-            ApiKeyEntry currentKey = keyManager.getActiveKeyEntry();
+            Set<String> triedModels = new HashSet<>();
 
-            while (currentKey != null && triedKeyIds.size() < availableKeyCount) {
-                triedKeyIds.add(currentKey.getId());
-                int keyIndex = keyManager.getKeyIndex(currentKey.getId());
-                String rawKey = keyManager.getOrDecryptKey(currentKey);
+            for (String currentModel : candidateModels) {
+                triedModels.add(currentModel);
+                Log.i(TAG, "[GeminiModel] request_start model=" + currentModel);
 
-                if (rawKey == null || rawKey.trim().isEmpty()) {
-                    currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIds);
-                    continue;
-                }
+                Set<String> triedKeyIdsForThisModel = new HashSet<>();
+                ApiKeyEntry currentKey = keyManager.getActiveKeyEntry();
 
-                Log.i(TAG, String.format(
-                        "[GeminiKeyManager] requestStart activeKeyIndex=%d availableKeyCount=%d (model=%s, historyCount=%d, tokensEst=%d, recipe=%b, op=%s)",
-                        keyIndex, availableKeyCount, GEMINI_MODEL, historyCount, estTokens, hasRecipeContext, operationName));
+                boolean shouldFallbackToNextModel = false;
+                String modelFailureReason = null;
 
-                Client client = getOrInitClient(rawKey);
-                if (client == null) {
-                    currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIds);
-                    continue;
-                }
+                while (currentKey != null && triedKeyIdsForThisModel.size() < availableKeyCount) {
+                    triedKeyIdsForThisModel.add(currentKey.getId());
+                    int keyIndex = keyManager.getKeyIndex(currentKey.getId());
+                    String rawKey = keyManager.getOrDecryptKey(currentKey);
 
-                try {
-                    GenerateContentResponse response = callable.call(client, rawKey);
-                    long durationMs = System.currentTimeMillis() - startTime;
-
-                    if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
-                        String aiText = response.text().trim();
-                        keyManager.onKeySuccess(currentKey.getId());
-                        Log.i(TAG, String.format(
-                                "[Gemini] response_success: elapsedMs=%d, responseLength=%d, keyIndex=%d",
-                                durationMs, aiText.length(), keyIndex));
-                        postSuccess(callback, aiText);
-                        return;
-                    } else {
-                        Log.w(TAG, String.format("[Gemini] request_empty_response: elapsedMs=%d, keyIndex=%d", durationMs, keyIndex));
-                        postError(callback, "AIの応答を処理できませんでした（空の応答）。");
-                        return;
+                    if (rawKey == null || rawKey.trim().isEmpty()) {
+                        currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                        continue;
                     }
 
-                } catch (Exception e) {
-                    long durationMs = System.currentTimeMillis() - startTime;
-                    int code = extractStatusCode(e);
-                    Throwable root = getRootCause(e);
+                    Log.i(TAG, String.format(
+                            "[GeminiKeyManager] requestStart activeKeyIndex=%d availableKeyCount=%d (model=%s, historyCount=%d, tokensEst=%d, recipe=%b, op=%s)",
+                            keyIndex, availableKeyCount, currentModel, historyCount, estTokens, hasRecipeContext, operationName));
 
-                    // Check if error is 429 / Rate Limit / Quota Exhaustion (Rotatable)
-                    if (isRateLimitOrQuotaExhausted(e)) {
-                        long retryAfterMs = GeminiKeyManager.parseRetryAfterMs(e.getMessage());
-                        keyManager.markRateLimited(currentKey.getId(), retryAfterMs);
+                    Client client = getOrInitClient(rawKey);
+                    if (client == null) {
+                        currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                        continue;
+                    }
 
-                        ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIds);
-                        if (nextKey != null) {
-                            int nextIndex = keyManager.getKeyIndex(nextKey.getId());
+                    try {
+                        GenerateContentResponse response = callable.call(client, rawKey, currentModel);
+                        long durationMs = System.currentTimeMillis() - startTime;
+
+                        if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
+                            String aiText = response.text().trim();
+                            keyManager.onKeySuccess(currentKey.getId());
+                            if (modelManager != null) {
+                                modelManager.onModelSuccess(currentModel);
+                            }
                             Log.i(TAG, String.format(
-                                    "[GeminiKeyManager] retry keyIndex=%d (rotated from=%d)", nextIndex, keyIndex));
-
-                            final String oldName = currentKey.getName();
-                            final String newName = nextKey.getName();
-                            mainHandler.post(() -> {
-                                if (callback != null) {
-                                    callback.onKeyRotated(oldName, newName, nextIndex, availableKeyCount);
-                                }
-                            });
-
-                            currentKey = nextKey;
-                            continue; // Retry with the next key!
+                                    "[Gemini] response_success: elapsedMs=%d, responseLength=%d, keyIndex=%d, model=%s",
+                                    durationMs, aiText.length(), keyIndex, currentModel));
+                            postSuccess(callback, aiText);
+                            return;
                         } else {
-                            // All registered enabled keys exhausted!
-                            Log.e(TAG, String.format(
-                                    "[GeminiKeyManager] All %d available API keys exhausted with rate limits (429/quota).",
-                                    availableKeyCount));
-                            postError(callback, "登録されているすべてのGemini APIキーで利用制限（レートリミット: 429）が発生しました。しばらく待ってから再度お試しいただくか、新しいAPIキーを追加してください。");
+                            Log.w(TAG, String.format("[Gemini] request_empty_response: elapsedMs=%d, keyIndex=%d, model=%s",
+                                    durationMs, keyIndex, currentModel));
+                            postError(callback, "AIの応答を処理できませんでした（空の応答）。");
+                            return;
+                        }
+
+                    } catch (Exception e) {
+                        long durationMs = System.currentTimeMillis() - startTime;
+                        int code = extractStatusCode(e);
+                        Throwable root = getRootCause(e);
+
+                        // 1. Application Bug Check (NEVER fallback or rotate)
+                        if (GeminiModelManager.isApplicationBug(e)) {
+                            Log.e(TAG, String.format("[Gemini] Application error detected (no fallback): %s (%s)",
+                                    e.getClass().getSimpleName(), e.getMessage()), e);
+                            postError(callback, classifyExceptionMessage(e));
+                            return;
+                        }
+
+                        // 2. Network Disconnected Check (NEVER fallback or rotate)
+                        if (GeminiModelManager.isNetworkDisconnected(e)) {
+                            Log.e(TAG, String.format("[Gemini] Network offline error detected (no fallback): %s (%s)",
+                                    root.getClass().getSimpleName(), root.getMessage()), e);
+                            postError(callback, classifyExceptionMessage(e));
+                            return;
+                        }
+
+                        // 3. 429 Rate Limit / Quota Exhaustion Check -> Rotate API Key on SAME model!
+                        if (isRateLimitOrQuotaExhausted(e)) {
+                            long retryAfterMs = GeminiKeyManager.parseRetryAfterMs(e.getMessage());
+                            keyManager.markRateLimited(currentKey.getId(), retryAfterMs);
+
+                            ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                            if (nextKey != null) {
+                                int nextIndex = keyManager.getKeyIndex(nextKey.getId());
+                                Log.i(TAG, String.format(
+                                        "[GeminiKeyManager] retry keyIndex=%d (rotated from=%d) on model=%s",
+                                        nextIndex, keyIndex, currentModel));
+
+                                final String oldName = currentKey.getName();
+                                final String newName = nextKey.getName();
+                                mainHandler.post(() -> {
+                                    if (callback != null) {
+                                        callback.onKeyRotated(oldName, newName, nextIndex, availableKeyCount);
+                                    }
+                                });
+
+                                currentKey = nextKey;
+                                continue; // Retry with next key on current model!
+                            } else {
+                                // All registered enabled keys exhausted on this model with 429
+                                Log.w(TAG, String.format(
+                                        "[GeminiModel] All %d available API keys exhausted with 429 for model=%s",
+                                        availableKeyCount, currentModel));
+                                shouldFallbackToNextModel = true;
+                                modelFailureReason = "全APIキーでレートリミット（429）発生";
+                                break; // Break key loop to fallback to next model
+                            }
+                        }
+
+                        // 4. 404 Model Not Found
+                        if (code == 404) {
+                            Log.w(TAG, String.format(
+                                    "[GeminiModel] Model %s not found (HTTP 404). Initiating fallback.", currentModel));
+                            shouldFallbackToNextModel = true;
+                            modelFailureReason = "モデル未検出 (HTTP 404)";
+                            break;
+                        }
+
+                        // 5. 503 / 502 / 504 / 408 / ServerException / Timeout (already tried transient retry in executeWithRetry)
+                        if (code == 503 || code == 502 || code == 504 || code == 408 || e instanceof ServerException) {
+                            ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                            if (nextKey != null) {
+                                int nextIndex = keyManager.getKeyIndex(nextKey.getId());
+                                Log.i(TAG, String.format("[GeminiKeyManager] retry keyIndex=%d on server error for model=%s",
+                                        nextIndex, currentModel));
+                                currentKey = nextKey;
+                                continue;
+                            } else {
+                                shouldFallbackToNextModel = true;
+                                modelFailureReason = "サーバー混雑またはタイムアウト (HTTP " + code + ")";
+                                break;
+                            }
+                        }
+
+                        // 6. 401 / 403 Auth Error -> Key Rotation first
+                        if (code == 401 || code == 403) {
+                            ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                            if (nextKey != null) {
+                                currentKey = nextKey;
+                                continue;
+                            } else {
+                                postError(callback, classifyExceptionMessage(e));
+                                return;
+                            }
+                        }
+
+                        // 7. General Model Fallback Check
+                        if (GeminiModelManager.isModelFallbackEligible(e)) {
+                            shouldFallbackToNextModel = true;
+                            modelFailureReason = e.getMessage();
+                            break;
+                        } else {
+                            postError(callback, classifyExceptionMessage(e));
                             return;
                         }
                     }
+                }
 
-                    // If NOT 429: do NOT rotate! Log and return classified error immediately
-                    Log.e(TAG, String.format(
-                            "[Gemini] request_failure: exception=%s, message=%s, rootCause=%s (%s), elapsedMs=%d, statusCode=%d, keyIndex=%d",
-                            e.getClass().getSimpleName(), e.getMessage(), root.getClass().getSimpleName(), root.getMessage(), durationMs, code, keyIndex), e);
-                    postError(callback, classifyExceptionMessage(e));
-                    return;
+                if (shouldFallbackToNextModel) {
+                    if (modelManager != null) {
+                        modelManager.markModelUnavailable(currentModel, modelFailureReason);
+                    }
+
+                    String nextModel = null;
+                    for (String m : candidateModels) {
+                        if (!triedModels.contains(m)) {
+                            nextModel = m;
+                            break;
+                        }
+                    }
+
+                    if (nextModel != null) {
+                        Log.i(TAG, String.format("[GeminiModel] fallback from=%s to=%s (reason=%s)",
+                                currentModel, nextModel, modelFailureReason));
+                        final String fromM = currentModel;
+                        final String toM = nextModel;
+                        final String r = modelFailureReason;
+                        mainHandler.post(() -> {
+                            if (callback != null) {
+                                callback.onModelFallback(fromM, toM, r);
+                            }
+                        });
+                        continue; // Proceed to next model in outer loop!
+                    } else {
+                        Log.e(TAG, "[GeminiModel] All candidate models and API keys exhausted!");
+                        postError(callback, "すべてのGeminiモデルおよびAPIキーで利用制限・エラーが発生しました。しばらく待ってから再度お試しいただくか、新しいAPIキーを追加してください。");
+                        return;
+                    }
                 }
             }
 
-            postError(callback, "利用可能な有効なGemini APIキーがありません。設定を確認してください。");
+            postError(callback, "利用可能なGeminiモデルまたは有効なAPIキーがありません。設定を確認してください。");
         });
+    }
+
+    /**
+     * Backward-compatible delegation to executeWithModelFallbackAndKeyRotation.
+     */
+    private void executeWithRotation(String operationName,
+                                     ContentCallable callable,
+                                     GeminiCallback callback,
+                                     long startTime,
+                                     int estTokens,
+                                     boolean hasRecipeContext,
+                                     int historyCount) {
+        executeWithModelFallbackAndKeyRotation(
+                operationName,
+                (client, rawKey, model) -> callable.call(client, rawKey),
+                callback,
+                startTime,
+                estTokens,
+                hasRecipeContext,
+                historyCount
+        );
     }
 
     /**
@@ -566,10 +734,10 @@ public class GeminiClient {
                 .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
                 .build();
 
-        executeWithRotation(
+        executeWithModelFallbackAndKeyRotation(
                 "compression",
-                (client, rawKey) -> client.models.generateContent(
-                        GEMINI_MODEL,
+                (client, rawKey, model) -> client.models.generateContent(
+                        model,
                         Collections.singletonList(promptContent),
                         config
                 ),
