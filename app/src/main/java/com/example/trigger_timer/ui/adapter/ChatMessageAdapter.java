@@ -147,40 +147,41 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
             holder.tvAiMessageText.setText(msg.getText());
 
             if (msg.hasProposedRecipe()) {
-                TrainingRecipe recipe = msg.getProposedRecipe();
-                holder.layoutProposedRecipeCard.setVisibility(View.VISIBLE);
-                holder.tvRecipeCardTitle.setText(recipe.getName());
-
-                if (recipe.getDescription() != null && !recipe.getDescription().trim().isEmpty()) {
-                    holder.tvRecipeCardDescription.setText(recipe.getDescription());
-                    holder.tvRecipeCardDescription.setVisibility(View.VISIBLE);
+                if (msg.isRecipeCancelled()) {
+                    holder.layoutProposedRecipeCard.setVisibility(View.GONE);
                 } else {
-                    holder.tvRecipeCardDescription.setVisibility(View.GONE);
-                }
+                    TrainingRecipe recipe = msg.getProposedRecipe();
+                    holder.layoutProposedRecipeCard.setVisibility(View.VISIBLE);
+                    holder.tvRecipeCardTitle.setText(recipe.getName());
 
-                holder.tvRecipeCardExercises.setText(formatExercisesDetail(recipe));
+                    if (recipe.getDescription() != null && !recipe.getDescription().trim().isEmpty()) {
+                        holder.tvRecipeCardDescription.setText(recipe.getDescription());
+                        holder.tvRecipeCardDescription.setVisibility(View.VISIBLE);
+                    } else {
+                        holder.tvRecipeCardDescription.setVisibility(View.GONE);
+                    }
 
-                if (msg.isRecipeAdded()) {
-                    holder.tvCardAddedBadge.setVisibility(View.VISIBLE);
-                    holder.layoutCardActionButtons.setVisibility(View.GONE);
-                } else if (msg.isRecipeCancelled()) {
-                    holder.tvCardAddedBadge.setVisibility(View.GONE);
-                    holder.layoutCardActionButtons.setVisibility(View.GONE);
-                } else {
-                    holder.tvCardAddedBadge.setVisibility(View.GONE);
-                    holder.layoutCardActionButtons.setVisibility(View.VISIBLE);
+                    holder.tvRecipeCardExercises.setText(formatExercisesDetail(recipe));
 
-                    holder.btnCardAddRecipe.setOnClickListener(v -> {
-                        if (recipeActionListener != null) {
-                            recipeActionListener.onAddRecipe(msg, recipe);
-                        }
-                    });
+                    if (msg.isRecipeAdded()) {
+                        holder.tvCardAddedBadge.setVisibility(View.VISIBLE);
+                        holder.layoutCardActionButtons.setVisibility(View.GONE);
+                    } else {
+                        holder.tvCardAddedBadge.setVisibility(View.GONE);
+                        holder.layoutCardActionButtons.setVisibility(View.VISIBLE);
 
-                    holder.btnCardCancelRecipe.setOnClickListener(v -> {
-                        if (recipeActionListener != null) {
-                            recipeActionListener.onCancelRecipe(msg, recipe);
-                        }
-                    });
+                        holder.btnCardAddRecipe.setOnClickListener(v -> {
+                            if (recipeActionListener != null) {
+                                recipeActionListener.onAddRecipe(msg, recipe);
+                            }
+                        });
+
+                        holder.btnCardCancelRecipe.setOnClickListener(v -> {
+                            if (recipeActionListener != null) {
+                                recipeActionListener.onCancelRecipe(msg, recipe);
+                            }
+                        });
+                    }
                 }
             }
 

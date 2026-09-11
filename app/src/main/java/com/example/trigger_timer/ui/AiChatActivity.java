@@ -598,20 +598,14 @@ public class AiChatActivity extends AppCompatActivity implements
     }
 
     private void executeSaveRecipe(ChatMessage message, TrainingRecipe recipe) {
-        recipeManager.saveRecipe(recipe);
-        message.setRecipeAdded(true);
-        chatManager.notifyMessageUpdated(message);
-
-        chatManager.addSystemNotification("「" + recipe.getName() + "」をトレーニングレシピに追加しました。");
+        chatManager.confirmProposedRecipe(message, recipe);
         Toast.makeText(this, "レシピを追加しました", Toast.LENGTH_SHORT).show();
-
         updateContextSummary();
     }
 
     @Override
     public void onCancelRecipe(ChatMessage message, TrainingRecipe recipe) {
-        message.setRecipeCancelled(true);
-        chatManager.notifyMessageUpdated(message);
+        chatManager.cancelProposedRecipe(message);
     }
 
     @Override
@@ -643,7 +637,7 @@ public class AiChatActivity extends AppCompatActivity implements
 
     @Override
     public void onDiscardMeal(ChatMessage message, MealRecord mealRecord) {
-        chatManager.discardProposedMeal(message);
-        Toast.makeText(this, "食事の提案を破棄しました", Toast.LENGTH_SHORT).show();
+        chatManager.cancelProposedMeal(message);
+        Toast.makeText(this, "食事記録候補を閉じました", Toast.LENGTH_SHORT).show();
     }
 }

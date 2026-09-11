@@ -45,6 +45,10 @@ public class ChatMessage {
     private boolean isRetryable = false;
     private String retryUserText;
 
+    // Associated PendingCandidate metadata
+    private String candidateId;
+    private PendingCandidate.State candidateState;
+
     public ChatMessage(Sender sender, String text) {
         this(sender, text, false);
     }
@@ -208,6 +212,22 @@ public class ChatMessage {
         this.retryUserText = retryUserText;
     }
 
+    public String getCandidateId() {
+        return candidateId;
+    }
+
+    public void setCandidateId(String candidateId) {
+        this.candidateId = candidateId;
+    }
+
+    public PendingCandidate.State getCandidateState() {
+        return candidateState;
+    }
+
+    public void setCandidateState(PendingCandidate.State candidateState) {
+        this.candidateState = candidateState;
+    }
+
     /**
      * Converts this ChatMessage instance into a JSONObject for persistence.
      */
@@ -228,6 +248,12 @@ public class ChatMessage {
         }
         if (retryUserText != null) {
             obj.put("retryUserText", retryUserText);
+        }
+        if (candidateId != null) {
+            obj.put("candidateId", candidateId);
+        }
+        if (candidateState != null) {
+            obj.put("candidateState", candidateState.name());
         }
 
         if (proposedRecipe != null) {
@@ -263,6 +289,14 @@ public class ChatMessage {
             boolean isRetryable = obj.optBoolean("isRetryable", false);
             String retryUserText = obj.has("retryUserText") ? obj.getString("retryUserText") : null;
 
+            String candidateId = obj.optString("candidateId", null);
+            PendingCandidate.State candidateState = null;
+            if (obj.has("candidateState")) {
+                try {
+                    candidateState = PendingCandidate.State.valueOf(obj.getString("candidateState"));
+                } catch (Exception ignored) {}
+            }
+
             TrainingRecipe recipe = null;
             if (obj.has("proposedRecipe")) {
                 try {
@@ -281,10 +315,23 @@ public class ChatMessage {
                 }
             }
 
-            return new ChatMessage(id, sender, text, timestamp, isError,
+            if (candidateState == null) {
+                if (isRecipeAdded || isMealSaved) {
+                    candidateState = PendingCandidate.State.CONFIRMED;
+                } else if (isRecipeCancelled || isMealDiscarded) {
+                    candidateState = PendingCandidate.State.HIDDEN;
+                } else if (recipe != null || meal != null) {
+                    candidateState = PendingCandidate.State.DRAFT;
+                }
+            }
+
+            ChatMessage msg = new ChatMessage(id, sender, text, timestamp, isError,
                     recipe, isRecipeAdded, isRecipeCancelled,
                     meal, isMealSaved, isMealDiscarded,
                     imageBase64, isRetryable, retryUserText);
+            msg.setCandidateId(candidateId);
+            msg.setCandidateState(candidateState);
+            return msg;
         } catch (Exception e) {
             Log.e(TAG, "Failed to parse ChatMessage from JSON", e);
             return null;

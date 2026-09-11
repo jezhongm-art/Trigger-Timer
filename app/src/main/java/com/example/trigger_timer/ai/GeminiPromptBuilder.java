@@ -94,16 +94,19 @@ public class GeminiPromptBuilder {
     }
 
     /**
-     * Determines whether the user message confirms/accepts an AI-proposed meal candidate.
+     * Determines whether the user message confirms/accepts an AI-proposed candidate (meal or recipe).
      */
-    public static boolean isMealConfirmationRequest(String message) {
+    public static boolean isConfirmationRequest(String message) {
         if (message == null || message.trim().isEmpty()) return false;
         String lower = message.trim().toLowerCase(Locale.ROOT);
         lower = lower.replaceAll("[!！。、.,\\s]", "");
 
         return lower.equals("追加して") || lower.equals("追加してください") || lower.equals("追加")
+                || lower.equals("これで追加") || lower.equals("これで追加して") || lower.equals("これで追加してください")
                 || lower.equals("登録して") || lower.equals("登録してください") || lower.equals("登録")
+                || lower.equals("これで登録") || lower.equals("これで登録して") || lower.equals("これで登録してください")
                 || lower.equals("保存して") || lower.equals("保存してください") || lower.equals("保存")
+                || lower.equals("これで保存") || lower.equals("これで保存して")
                 || lower.equals("記録して") || lower.equals("記録してください") || lower.equals("記録")
                 || lower.equals("これでok") || lower.equals("これでいい") || lower.equals("これでお願いします") || lower.equals("これでお願い")
                 || lower.equals("ok") || lower.equals("おねがい") || lower.equals("お願い") || lower.equals("お願いします")
@@ -113,18 +116,154 @@ public class GeminiPromptBuilder {
     }
 
     /**
+     * Backward-compatible alias for isConfirmationRequest.
+     */
+    public static boolean isMealConfirmationRequest(String message) {
+        return isConfirmationRequest(message);
+    }
+
+    /**
+     * Determines whether the user explicitly requests discarding/purging the pending candidate.
+     */
+    public static boolean isExplicitDiscardRequest(String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        String lower = message.trim().toLowerCase(Locale.ROOT);
+        lower = lower.replaceAll("[!！。、.,\\s]", "");
+
+        return lower.contains("破棄") || lower.contains("もう記録しない") || lower.contains("記録しない")
+                || lower.contains("いらない") || lower.contains("要らない")
+                || lower.contains("忘れて") || lower.contains("候補を削除") || lower.contains("候補削除")
+                || lower.contains("取り消し") || lower.equals("キャンセルして破棄")
+                || lower.equals("やめる") || lower.equals("やめて") || lower.equals("やめとく")
+                || lower.equals("登録しない") || lower.equals("追加しない");
+    }
+
+    /**
+     * Determines whether the user message requests modification of a pending training recipe candidate.
+     */
+    public static boolean isRecipeModificationRequest(String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        String lower = message.trim().toLowerCase(Locale.ROOT);
+
+        // Sets modification: e.g. "3セットにして", "4セットに変更", "5セットにしてください", "セット数を増やして"
+        boolean hasSetKeyword = lower.matches(".*\\d+\\s*セット.*")
+                || lower.contains("セット数") || lower.contains("セットに変更") || lower.contains("セットにして")
+                || lower.contains("セット増や") || lower.contains("セット減ら") || lower.contains("セットではなく");
+
+        // Exercise addition/removal/substitution: e.g. "外して", "外してください", "削って", "除外", "抜いて", "追加して", "入れて", "変えて", "変更して", "代わりに"
+        boolean hasExerciseAdjustmentVerb = lower.contains("外して") || lower.contains("はずして")
+                || lower.contains("削って") || lower.contains("除外") || lower.contains("抜いて")
+                || lower.contains("追加して") || lower.contains("入れて") || lower.contains("差し替えて")
+                || lower.contains("変えて") || lower.contains("代わりに") || lower.contains("やめて");
+
+        // Workout exercises or terminology:
+        boolean hasWorkoutTerm = lower.contains("ベンチプレス") || lower.contains("スクワット")
+                || lower.contains("デッドリフト") || lower.contains("ダンベル") || lower.contains("バーベル")
+                || lower.contains("懸垂") || lower.contains("腕立て") || lower.contains("腹筋")
+                || lower.contains("フライ") || lower.contains("プレス") || lower.contains("ロウ")
+                || lower.contains("カール") || lower.contains("種目");
+
+        // Interval / Rest modification:
+        boolean hasIntervalKeyword = (lower.contains("インターバル") || lower.contains("休憩") || lower.contains("秒") || lower.contains("分"))
+                && (lower.contains("にして") || lower.contains("変更") || lower.contains("短く") || lower.contains("長く") || lower.contains("増や") || lower.contains("減ら"));
+
+        // Level / Style adjustment:
+        boolean hasStyleKeyword = (lower.contains("初心者") || lower.contains("上級者") || lower.contains("自重") || lower.contains("自宅") || lower.contains("キツく") || lower.contains("ハード") || lower.contains("簡単"))
+                && (lower.contains("にして") || lower.contains("向けにして") || lower.contains("変更") || lower.contains("作って") || lower.contains("直して"));
+
+        if (hasSetKeyword) return true;
+        if (hasIntervalKeyword) return true;
+        if (hasStyleKeyword) return true;
+        if (hasWorkoutTerm && (hasExerciseAdjustmentVerb || lower.contains("変更") || lower.contains("修正") || lower.contains("にして"))) return true;
+        if (hasExerciseAdjustmentVerb && (lower.contains("種目") || lower.contains("メニュー") || lower.contains("レシピ"))) return true;
+
+        return false;
+    }
+
+    /**
      * Determines whether the user message requests modification of the pending meal candidate.
      */
     public static boolean isMealModificationRequest(String message) {
         if (message == null || message.trim().isEmpty()) return false;
         String lower = message.trim().toLowerCase(Locale.ROOT);
 
-        return lower.contains("半分") || lower.contains("半量") || lower.contains("1/2")
+        // Portion changes
+        boolean hasPortionKeyword = lower.contains("半分") || lower.contains("半量") || lower.contains("1/2")
                 || lower.contains("3分の1") || lower.contains("1/3") || lower.contains("2倍")
-                || lower.contains("残した") || lower.contains("じゃなくて") || lower.contains("ではなくて")
-                || lower.contains("変更して") || lower.contains("間違えた") || lower.contains("修正して")
-                || lower.contains("個食べた") || lower.contains("袋食べた") || lower.contains("本食べた")
-                || lower.contains("g食べた");
+                || lower.contains("残した") || lower.contains("少なめ") || lower.contains("多め")
+                || lower.matches(".*\\d+\\s*(g|グラム|個|袋|本|杯).*");
+
+        // Meal type changes
+        boolean hasMealTypeChange = (lower.contains("朝食") || lower.contains("朝ごはん") || lower.contains("朝飯")
+                || lower.contains("昼食") || lower.contains("昼ごはん") || lower.contains("昼飯")
+                || lower.contains("夕食") || lower.contains("夕飯") || lower.contains("夜ごはん") || lower.contains("晩御飯")
+                || lower.contains("間食") || lower.contains("おやつ") || lower.contains("夜食"))
+                && (lower.contains("にして") || lower.contains("に変更") || lower.contains("に変えて")
+                || lower.contains("ではなく") || lower.contains("じゃなくて"));
+
+        // Food addition/removal/substitution
+        boolean hasFoodAdjustment = lower.contains("も食べた") || lower.contains("も飲んだ")
+                || lower.contains("じゃなくて") || lower.contains("ではなくて")
+                || lower.contains("抜いて") || lower.contains("なしで") || lower.contains("ナシで")
+                || ((lower.contains("追加") || lower.contains("外して")) && !lower.contains("セット") && !lower.contains("種目"));
+
+        // Nutrient recalculation
+        boolean hasNutrientRecalc = (lower.contains("カロリー") || lower.contains("pfc") || lower.contains("タンパク質")
+                || lower.contains("脂質") || lower.contains("炭水化物") || lower.contains("糖質"))
+                && (lower.contains("再計算") || lower.contains("計算") || lower.contains("増やして") || lower.contains("減らして") || lower.contains("抑えて"));
+
+        // Generic modification verbs
+        boolean hasAdjustmentVerb = lower.contains("変更して") || lower.contains("に変更") || lower.contains("変えて")
+                || lower.contains("間違えた") || lower.contains("修正して") || lower.contains("直して");
+
+        return hasPortionKeyword || hasMealTypeChange || hasFoodAdjustment || hasNutrientRecalc
+                || hasAdjustmentVerb;
+    }
+
+    /**
+     * Determines whether the user message is a general modification request that can apply to any candidate.
+     */
+    public static boolean isGenericModificationRequest(String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        String lower = message.trim().toLowerCase(Locale.ROOT);
+
+        return lower.contains("修正して") || lower.contains("修正してください") || lower.contains("修正お願い")
+                || lower.contains("直して") || lower.contains("直してください")
+                || lower.contains("変更して") || lower.contains("変更してください") || lower.contains("変更お願い")
+                || lower.contains("作り直して") || lower.contains("作り直してください")
+                || lower.contains("やり直して") || lower.contains("やり直してください")
+                || lower.contains("内容を修正") || lower.contains("この内容を変更")
+                || lower.contains("候補を修正") || lower.contains("さっきの候補を") || lower.contains("先ほどの候補を");
+    }
+
+    /**
+     * Evaluates if message is a modification instruction for a specific pending candidate.
+     */
+    public static boolean isPendingCandidateModificationRequest(String message, PendingCandidate candidate) {
+        if (message == null || message.trim().isEmpty() || candidate == null || !candidate.isModifiable()) {
+            return false;
+        }
+        if (isExplicitDiscardRequest(message) || isConfirmationRequest(message)) {
+            return false;
+        }
+
+        if (candidate.getType() == PendingCandidate.Type.RECIPE) {
+            return isRecipeModificationRequest(message) || isGenericModificationRequest(message);
+        } else if (candidate.getType() == PendingCandidate.Type.MEAL) {
+            return isMealModificationRequest(message) || isGenericModificationRequest(message);
+        }
+        return false;
+    }
+
+    /**
+     * Detects modification requests when NO candidate exists, avoiding hallucinating a candidate.
+     */
+    public static boolean isAmbiguousModificationWithoutCandidate(String message) {
+        if (message == null || message.trim().isEmpty()) return false;
+        if (isExplicitDiscardRequest(message) || isConfirmationRequest(message) || isRecipeCreationRequest(message) || isMealLogRequest(message)) {
+            return false;
+        }
+        return isRecipeModificationRequest(message) || isMealModificationRequest(message) || isGenericModificationRequest(message);
     }
 
     /**
@@ -199,7 +338,9 @@ public class GeminiPromptBuilder {
             sb.append("【直前に提示した食事記録候補のデータ（修正ベース）】\n");
             try {
                 sb.append(previousCandidate.toJsonObject().toString()).append("\n");
-                sb.append("ユーザーが分量の変更（半分にした等）や食材の差し替えを指示している場合は、上記データをベースに各数値を正確に再計算して新しい食事候補JSONを出力してください。\n\n");
+                sb.append("ユーザーが分量の変更（半分にした、200g等）、食事区分の変更（昼食から夕食へ等）、食材の追加や除外、カロリー再計算などを指示している場合は、上記データをベースに各数値を正確に再計算して新しい食事候補JSONを出力してください。\n");
+                sb.append("ユーザーの指示に含まれるすべての修正要望を1回の出力で反映してください。\n");
+                sb.append("messageフィールドには「修正した食事記録候補を作成しました。」など、修正内容の概要を簡潔に記載してください（絵文字なし）。\n\n");
             } catch (Exception ignored) {}
         }
 
@@ -345,6 +486,60 @@ public class GeminiPromptBuilder {
         }
 
         // Long-term Memory & Compressed History
+        if (longTermMemory != null && !longTermMemory.isEmpty()) {
+            sb.append(longTermMemory.toPromptContextText()).append("\n");
+        }
+
+        return sb.toString();
+    }
+
+    /**
+     * Builds the system instruction for modifying an existing training recipe proposal.
+     */
+    public static String buildRecipeRevisionInstruction(TrainingRecipe previousCandidate,
+                                                        String userRevisionText,
+                                                        ConversationMemory longTermMemory) {
+        StringBuilder sb = new StringBuilder();
+
+        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです（Gemini 3.8 Flash連携）。\n");
+        sb.append("ユーザーが直前に提示されたトレーニングレシピ候補の修正を求めています。\n");
+        sb.append("ユーザーの修正指示に従い、指定のStructured Output JSON形式で修正後のトレーニングレシピを出力してください。\n\n");
+
+        sb.append("【作成ルール】\n");
+        sb.append("1. アプリには「回数 (reps)」や「重量 (kg)」の概念はありません。「種目名」「セット数」「セット後の休憩インターバル秒数」のみを設定してください。\n");
+        sb.append("2. ユーザーの修正指示（セット数の変更、種目の追加・削除、インターバルの調整など）をすべて漏れなく1回の出力で反映してください。\n");
+        sb.append("3. ユーザーが指示していない他の種目や設定内容は、直前の候補データを最大限維持・継承してください。\n");
+        sb.append("4. 絵文字は一切使用しないでください。\n");
+        sb.append("5. messageフィールドには、「先ほどのレシピ候補を修正しました。」や「ベンチプレスを5セットに変更し、ダンベルフライを除外しました。」のように、修正内容の概要を簡潔かつ自然な日本語で記載してください（絵文字なし）。\n");
+        sb.append("6. 出力は必ず以下のJSON形式のみを出力してください（Markdownコードブロックなし、プレーンなJSON形式）。\n\n");
+
+        sb.append("{\n");
+        sb.append("  \"action\": \"create_recipe\",\n");
+        sb.append("  \"message\": \"修正したレシピ候補の概要や変更点の解説文（絵文字なし）\",\n");
+        sb.append("  \"recipe\": {\n");
+        sb.append("    \"name\": \"レシピ名\",\n");
+        sb.append("    \"description\": \"説明文\",\n");
+        sb.append("    \"exercises\": [\n");
+        sb.append("      {\n");
+        sb.append("        \"name\": \"種目名\",\n");
+        sb.append("        \"sets\": [\n");
+        sb.append("          { \"setNumber\": 1, \"intervalAfterSeconds\": 120 },\n");
+        sb.append("          { \"setNumber\": 2, \"intervalAfterSeconds\": 120 }\n");
+        sb.append("        ]\n");
+        sb.append("      }\n");
+        sb.append("    ]\n");
+        sb.append("  }\n");
+        sb.append("}\n\n");
+
+        if (previousCandidate != null) {
+            sb.append("【直前のレシピ候補データ（修正ベース）】\n");
+            sb.append(formatCompactRecipe(previousCandidate)).append("\n\n");
+        }
+
+        if (userRevisionText != null && !userRevisionText.trim().isEmpty()) {
+            sb.append("【ユーザーからの修正指示】\n").append(userRevisionText.trim()).append("\n\n");
+        }
+
         if (longTermMemory != null && !longTermMemory.isEmpty()) {
             sb.append(longTermMemory.toPromptContextText()).append("\n");
         }
