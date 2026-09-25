@@ -62,45 +62,59 @@ public class ConversationCompressionManager {
             return;
         }
 
-        String olderHistoryText = formatMessagesToPlainText(messagesToCompress);
-        ConversationMemory existingMem = memoryManager.getMemory();
+        try {
+            String olderHistoryText = formatMessagesToPlainText(messagesToCompress);
+            ConversationMemory existingMem = memoryManager.getMemory();
 
-        Log.d(TAG, "Starting compression: messages=" + messagesToCompress.size()
-                + ", historyTextLength=" + olderHistoryText.length());
+            Log.d(TAG, "Starting compression: messages=" + messagesToCompress.size()
+                    + ", historyTextLength=" + olderHistoryText.length());
 
-        geminiClient.compressConversation(apiKey, olderHistoryText, existingMem,
-                new GeminiClient.CompressionCallback() {
-                    @Override
-                    public void onSuccess(ConversationMemory compressedMemory, int originalTokens, int compressedTokens) {
-                        // Save compressed memory
-                        memoryManager.saveMemory(compressedMemory);
+            geminiClient.compressConversation(apiKey, olderHistoryText, existingMem,
+                    new GeminiClient.CompressionCallback() {
+                        @Override
+                        public void onSuccess(ConversationMemory compressedMemory, int originalTokens, int compressedTokens) {
+                            try {
+                                // Save compressed memory
+                                memoryManager.saveMemory(compressedMemory);
 
-                        // Enforce memory size limit
-                        memoryManager.trimMemoryIfNeeded(ConversationContextManager.MEMORY_MAX_TOKENS);
+                                // Enforce memory size limit
+                                memoryManager.trimMemoryIfNeeded(ConversationContextManager.MEMORY_MAX_TOKENS);
 
-                        lastOriginalTokens = originalTokens;
-                        lastCompressedTokens = compressedTokens;
-                        lastReductionRate = (originalTokens > 0)
-                                ? ((double) (originalTokens - compressedTokens) / originalTokens) * 100.0
-                                : 0.0;
+                                lastOriginalTokens = originalTokens;
+                                lastCompressedTokens = compressedTokens;
+                                lastReductionRate = (originalTokens > 0)
+                                        ? ((double) (originalTokens - compressedTokens) / originalTokens) * 100.0
+                                        : 0.0;
 
-                        Log.d(TAG, String.format(
-                                "Compression complete: origTokens=%d, compTokens=%d, reduction=%.1f%%",
-                                originalTokens, compressedTokens, lastReductionRate));
+                                Log.d(TAG, String.format(
+                                        "Compression complete: origTokens=%d, compTokens=%d, reduction=%.1f%%",
+                                        originalTokens, compressedTokens, lastReductionRate));
 
-                        if (callback != null) {
-                            callback.onSuccess(compressedMemory, originalTokens, compressedTokens);
+                                if (callback != null) {
+                                    callback.onSuccess(compressedMemory, originalTokens, compressedTokens);
+                                }
+                            } catch (Exception e) {
+                                Log.e(TAG, "Error saving compressed memory", e);
+                                if (callback != null) {
+                                    callback.onError("Failed to process compression result: " + e.getMessage());
+                                }
+                            }
                         }
-                    }
 
-                    @Override
-                    public void onError(String errorMessage) {
-                        Log.w(TAG, "Compression API failed: " + errorMessage);
-                        if (callback != null) {
-                            callback.onError(errorMessage);
+                        @Override
+                        public void onError(String errorMessage) {
+                            Log.w(TAG, "Compression API failed: " + errorMessage);
+                            if (callback != null) {
+                                callback.onError(errorMessage);
+                            }
                         }
-                    }
-                });
+                    });
+        } catch (Exception e) {
+            Log.e(TAG, "Unexpected error in executeCompression", e);
+            if (callback != null) {
+                callback.onError("Compression preparation failed: " + e.getMessage());
+            }
+        }
     }
 
     /**

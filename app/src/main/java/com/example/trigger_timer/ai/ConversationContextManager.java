@@ -47,6 +47,9 @@ public class ConversationContextManager {
     /** Minimum number of uncompressed older messages before compression is considered. */
     public static final int MIN_UNCOMPRESSED_FOR_COMPRESSION = 6;
 
+    /** Failure backoff duration (5 minutes) after compression fails. */
+    public static final long COMPRESSION_FAILURE_BACKOFF_MS = 5 * 60 * 1000L;
+
     // ─── State ───
     private final SharedPreferences prefs;
 
@@ -56,6 +59,9 @@ public class ConversationContextManager {
     /** Flag to prevent concurrent compression executions. */
     private volatile boolean isCompressionPending = false;
 
+    /** Timestamp of last compression failure to enforce backoff. */
+    private long lastCompressionFailureTimestamp = 0L;
+
     private static ConversationContextManager instance;
 
     private ConversationContextManager(Context context) {
@@ -63,6 +69,12 @@ public class ConversationContextManager {
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         this.compressedMessageCount = prefs.getInt(KEY_COMPRESSED_COUNT, 0);
         Log.d(TAG, "Initialized: compressedMessageCount=" + compressedMessageCount);
+    }
+
+    // Visible for testing
+    public ConversationContextManager() {
+        this.prefs = null;
+        this.compressedMessageCount = 0;
     }
 
     public static synchronized ConversationContextManager getInstance(Context context) {
@@ -136,6 +148,12 @@ public class ConversationContextManager {
     public boolean shouldTriggerCompression(List<ChatMessage> completeHistory) {
         if (isCompressionPending) {
             Log.d(TAG, "Compression already pending, skipping trigger check.");
+            return false;
+        }
+
+        long elapsedSinceFailure = System.currentTimeMillis() - lastCompressionFailureTimestamp;
+        if (lastCompressionFailureTimestamp > 0 && elapsedSinceFailure < COMPRESSION_FAILURE_BACKOFF_MS) {
+            Log.d(TAG, "Compression suppressed due to failure backoff (" + (COMPRESSION_FAILURE_BACKOFF_MS - elapsedSinceFailure) / 1000 + "s remaining).");
             return false;
         }
 
@@ -230,8 +248,28 @@ public class ConversationContextManager {
     public void onCompressionComplete(int newCompressedCount) {
         this.compressedMessageCount = newCompressedCount;
         this.isCompressionPending = false;
-        prefs.edit().putInt(KEY_COMPRESSED_COUNT, newCompressedCount).apply();
+        this.lastCompressionFailureTimestamp = 0L;
+        if (prefs != null) {
+            prefs.edit().putInt(KEY_COMPRESSED_COUNT, newCompressedCount).apply();
+        }
         Log.d(TAG, "Compression complete: compressedMessageCount updated to " + newCompressedCount);
+    }
+
+    /**
+     * Called when background compression fails to start backoff.
+     */
+    public void onCompressionFailed() {
+        this.isCompressionPending = false;
+        this.lastCompressionFailureTimestamp = System.currentTimeMillis();
+        Log.w(TAG, "Compression failed. Entering backoff for " + (COMPRESSION_FAILURE_BACKOFF_MS / 1000) + " seconds.");
+    }
+
+    public long getLastCompressionFailureTimestamp() {
+        return lastCompressionFailureTimestamp;
+    }
+
+    public void setLastCompressionFailureTimestamp(long timestamp) {
+        this.lastCompressionFailureTimestamp = timestamp;
     }
 
     /**
@@ -240,7 +278,10 @@ public class ConversationContextManager {
     public void resetState() {
         this.compressedMessageCount = 0;
         this.isCompressionPending = false;
-        prefs.edit().putInt(KEY_COMPRESSED_COUNT, 0).apply();
+        this.lastCompressionFailureTimestamp = 0L;
+        if (prefs != null) {
+            prefs.edit().putInt(KEY_COMPRESSED_COUNT, 0).apply();
+        }
         Log.d(TAG, "Context state reset.");
     }
 

@@ -33,6 +33,7 @@ import com.example.trigger_timer.R;
 import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.ai.ContextScope;
 import com.example.trigger_timer.ai.GeminiChatManager;
+import com.example.trigger_timer.ai.ImageUtils;
 import com.example.trigger_timer.ai.NutritionScope;
 import com.example.trigger_timer.ai.RecipeContextProvider;
 import com.example.trigger_timer.manager.RecipeManager;
@@ -44,11 +45,15 @@ import com.example.trigger_timer.ui.dialog.MealEditDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import android.util.Log;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class AiChatActivity extends AppCompatActivity implements
         GeminiChatManager.ChatListener,
@@ -83,6 +88,7 @@ public class AiChatActivity extends AppCompatActivity implements
     private ChatMessageAdapter chatAdapter;
 
     private byte[] attachedPhotoBytes;
+    private final ExecutorService imageExecutor = Executors.newSingleThreadExecutor();
 
     private final ActivityResultLauncher<String> photoPickerLauncher =
             registerForActivityResult(new ActivityResultContracts.GetContent(), uri -> {
@@ -236,36 +242,28 @@ public class AiChatActivity extends AppCompatActivity implements
     }
 
     private void processSelectedImage(Uri uri) {
-        try (InputStream is = getContentResolver().openInputStream(uri)) {
-            Bitmap original = BitmapFactory.decodeStream(is);
-            if (original == null) {
-                Toast.makeText(this, "画像を読み込めませんでした", Toast.LENGTH_SHORT).show();
-                return;
+        if (uri == null) return;
+        imageExecutor.execute(() -> {
+            try {
+                ImageUtils.ProcessedImageResult result = ImageUtils.processImageFromUri(
+                        getApplicationContext(),
+                        uri,
+                        ImageUtils.DEFAULT_MAX_DIMENSION,
+                        ImageUtils.DEFAULT_JPEG_QUALITY
+                );
+
+                runOnUiThread(() -> {
+                    attachedPhotoBytes = result.jpegBytes;
+                    ivAttachedPreview.setImageBitmap(result.previewBitmap);
+                    layoutAttachedImagePreview.setVisibility(View.VISIBLE);
+                });
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to process selected image", e);
+                runOnUiThread(() -> {
+                    Toast.makeText(this, "画像の処理に失敗しました: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
             }
-
-            // Downscale to max 1024x1024
-            int maxDim = 1024;
-            int width = original.getWidth();
-            int height = original.getHeight();
-            Bitmap scaled = original;
-
-            if (width > maxDim || height > maxDim) {
-                float ratio = Math.min((float) maxDim / width, (float) maxDim / height);
-                int targetW = Math.round(width * ratio);
-                int targetH = Math.round(height * ratio);
-                scaled = Bitmap.createScaledBitmap(original, targetW, targetH, true);
-            }
-
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos);
-            attachedPhotoBytes = baos.toByteArray();
-
-            ivAttachedPreview.setImageBitmap(scaled);
-            layoutAttachedImagePreview.setVisibility(View.VISIBLE);
-
-        } catch (Exception e) {
-            Toast.makeText(this, "画像の処理に失敗しました: " + e.getMessage(), Toast.LENGTH_SHORT).show();
-        }
+        });
     }
 
     private void clearAttachedPhoto() {
@@ -639,5 +637,11 @@ public class AiChatActivity extends AppCompatActivity implements
     public void onDiscardMeal(ChatMessage message, MealRecord mealRecord) {
         chatManager.cancelProposedMeal(message);
         Toast.makeText(this, "食事記録候補を閉じました", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        imageExecutor.shutdown();
     }
 }

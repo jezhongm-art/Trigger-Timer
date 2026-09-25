@@ -14,6 +14,8 @@ import com.example.trigger_timer.model.TrainingRecipe;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 /**
  * High-performance state manager and Single Source of Truth for Gemini AI Chat.
@@ -58,7 +60,8 @@ public class GeminiChatManager {
     private final ConversationCompressionManager compressionManager;
     private final ConversationContextManager contextManager;
     private final NutritionContextCompressor nutritionCompressor;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Handler mainHandler;
+    private Executor chatExecutor;
 
     private final List<ChatMessage> messageHistory = new ArrayList<>();
     private final List<ChatListener> listeners = new ArrayList<>();
@@ -85,9 +88,81 @@ public class GeminiChatManager {
         this.compressionManager = new ConversationCompressionManager(appContext, geminiClient, memoryManager);
         this.contextManager = ConversationContextManager.getInstance(appContext);
         this.nutritionCompressor = NutritionContextCompressor.getInstance(appContext);
+        this.chatExecutor = (geminiClient != null && geminiClient.getChatExecutor() != null)
+                ? geminiClient.getChatExecutor()
+                : Executors.newFixedThreadPool(2);
+        try {
+            this.mainHandler = new Handler(Looper.getMainLooper());
+        } catch (Throwable t) {
+            this.mainHandler = null;
+        }
 
         loadSavedScope();
         loadPersistentHistory();
+    }
+
+    // Visible for testing
+    public GeminiChatManager(Context context,
+                             SharedPreferences prefs,
+                             GeminiKeyManager keyManager,
+                             ApiKeyManager apiKeyManager,
+                             RecipeContextProvider contextProvider,
+                             RecipeManager recipeManager,
+                             MemoryManager memoryManager,
+                             ChatHistoryRepository historyRepository,
+                             GeminiClient geminiClient,
+                             ConversationCompressionManager compressionManager,
+                             ConversationContextManager contextManager,
+                             NutritionContextCompressor nutritionCompressor) {
+        this.appContext = context != null ? context.getApplicationContext() : null;
+        this.chatPrefs = prefs;
+        this.keyManager = keyManager;
+        this.apiKeyManager = apiKeyManager;
+        this.contextProvider = contextProvider;
+        this.recipeManager = recipeManager;
+        this.memoryManager = memoryManager;
+        this.historyRepository = historyRepository;
+        this.geminiClient = geminiClient;
+        this.compressionManager = compressionManager;
+        this.contextManager = contextManager;
+        this.nutritionCompressor = nutritionCompressor;
+        if (context != null) {
+            this.chatExecutor = (geminiClient != null && geminiClient.getChatExecutor() != null)
+                    ? geminiClient.getChatExecutor()
+                    : Executors.newFixedThreadPool(2);
+        } else {
+            this.chatExecutor = Runnable::run;
+        }
+        try {
+            this.mainHandler = new Handler(Looper.getMainLooper());
+        } catch (Throwable t) {
+            this.mainHandler = null;
+        }
+
+        if (chatPrefs != null) {
+            loadSavedScope();
+        }
+        if (historyRepository != null) {
+            loadPersistentHistory();
+        }
+    }
+
+    public void setMainHandler(Handler handler) {
+        this.mainHandler = handler;
+    }
+
+    public void setChatExecutor(Executor chatExecutor) {
+        this.chatExecutor = chatExecutor;
+    }
+
+    public Executor getChatExecutor() {
+        return chatExecutor;
+    }
+
+    private void postToMain(Runnable r) {
+        if (mainHandler == null || !mainHandler.post(r)) {
+            r.run();
+        }
     }
 
     public static synchronized GeminiChatManager getInstance(Context context) {
@@ -98,6 +173,7 @@ public class GeminiChatManager {
     }
 
     private void loadSavedScope() {
+        if (chatPrefs == null) return;
         String saved = chatPrefs.getString(KEY_CONTEXT_SCOPE, ContextScope.CURRENT_RECIPE.name());
         this.selectedRecipeId = chatPrefs.getString(KEY_SELECTED_RECIPE_ID, null);
         try {
@@ -116,7 +192,7 @@ public class GeminiChatManager {
 
         // Validate selected recipe existence
         if (contextScope == ContextScope.SELECTED_RECIPE) {
-            if (selectedRecipeId == null || recipeManager.getRecipeById(selectedRecipeId) == null) {
+            if (selectedRecipeId == null || (recipeManager != null && recipeManager.getRecipeById(selectedRecipeId) == null)) {
                 this.contextScope = ContextScope.NONE;
                 this.selectedRecipeId = null;
             }
@@ -135,10 +211,12 @@ public class GeminiChatManager {
         if (scope == null) return;
         this.nutritionScope = scope;
         this.selectedNutritionDate = targetDate;
-        chatPrefs.edit()
-                .putString(KEY_NUTRITION_SCOPE, scope.name())
-                .putString(KEY_SELECTED_NUTRITION_DATE, targetDate)
-                .apply();
+        if (chatPrefs != null) {
+            chatPrefs.edit()
+                    .putString(KEY_NUTRITION_SCOPE, scope.name())
+                    .putString(KEY_SELECTED_NUTRITION_DATE, targetDate)
+                    .apply();
+        }
         Log.d(TAG, "NutritionScope updated to: " + scope.name() + " (" + targetDate + ")");
         notifyNutritionScopeChanged(scope, targetDate != null ? targetDate : getEffectiveNutritionDate());
     }
@@ -150,10 +228,12 @@ public class GeminiChatManager {
     public synchronized void setSelectedNutritionDate(String dateString) {
         this.selectedNutritionDate = dateString;
         this.nutritionScope = NutritionScope.SPECIFIC_DATE;
-        chatPrefs.edit()
-                .putString(KEY_NUTRITION_SCOPE, NutritionScope.SPECIFIC_DATE.name())
-                .putString(KEY_SELECTED_NUTRITION_DATE, dateString)
-                .apply();
+        if (chatPrefs != null) {
+            chatPrefs.edit()
+                    .putString(KEY_NUTRITION_SCOPE, NutritionScope.SPECIFIC_DATE.name())
+                    .putString(KEY_SELECTED_NUTRITION_DATE, dateString)
+                    .apply();
+        }
         Log.d(TAG, "Selected nutrition date set to: " + dateString);
         notifyNutritionScopeChanged(NutritionScope.SPECIFIC_DATE, dateString);
     }
@@ -168,7 +248,7 @@ public class GeminiChatManager {
     }
 
     private void notifyNutritionScopeChanged(NutritionScope scope, String targetDate) {
-        mainHandler.post(() -> {
+        postToMain(() -> {
             for (ChatListener l : listeners) {
                 l.onNutritionScopeChanged(scope, targetDate);
             }
@@ -182,7 +262,9 @@ public class GeminiChatManager {
     public synchronized void setContextScope(ContextScope scope) {
         if (scope == null) return;
         this.contextScope = scope;
-        chatPrefs.edit().putString(KEY_CONTEXT_SCOPE, scope.name()).apply();
+        if (chatPrefs != null) {
+            chatPrefs.edit().putString(KEY_CONTEXT_SCOPE, scope.name()).apply();
+        }
         Log.d(TAG, "ContextScope updated to: " + scope.name());
         notifyScopeChanged(scope);
     }
@@ -192,7 +274,7 @@ public class GeminiChatManager {
     }
 
     public synchronized TrainingRecipe getSelectedRecipe() {
-        if (selectedRecipeId != null) {
+        if (selectedRecipeId != null && recipeManager != null) {
             TrainingRecipe r = recipeManager.getRecipeById(selectedRecipeId);
             if (r != null) {
                 return r;
@@ -204,16 +286,18 @@ public class GeminiChatManager {
     public synchronized void setSelectedRecipe(String recipeId) {
         this.selectedRecipeId = recipeId;
         this.contextScope = ContextScope.SELECTED_RECIPE;
-        chatPrefs.edit()
-                .putString(KEY_CONTEXT_SCOPE, ContextScope.SELECTED_RECIPE.name())
-                .putString(KEY_SELECTED_RECIPE_ID, recipeId)
-                .apply();
+        if (chatPrefs != null) {
+            chatPrefs.edit()
+                    .putString(KEY_CONTEXT_SCOPE, ContextScope.SELECTED_RECIPE.name())
+                    .putString(KEY_SELECTED_RECIPE_ID, recipeId)
+                    .apply();
+        }
         Log.d(TAG, "Selected recipe set to id=" + recipeId);
         notifyScopeChanged(ContextScope.SELECTED_RECIPE);
     }
 
     private void notifyScopeChanged(ContextScope scope) {
-        mainHandler.post(() -> {
+        postToMain(() -> {
             for (ChatListener l : listeners) {
                 l.onContextScopeChanged(scope);
             }
@@ -222,11 +306,15 @@ public class GeminiChatManager {
 
     private synchronized void loadPersistentHistory() {
         messageHistory.clear();
-        List<ChatMessage> saved = historyRepository.loadHistory();
-        if (saved != null && !saved.isEmpty()) {
-            messageHistory.addAll(saved);
-            Log.d(TAG, "Restored " + messageHistory.size() + " messages from ChatHistoryRepository.");
-            restoreActiveCandidateFromHistory();
+        if (historyRepository != null) {
+            List<ChatMessage> saved = historyRepository.loadHistory();
+            if (saved != null && !saved.isEmpty()) {
+                messageHistory.addAll(saved);
+                Log.d(TAG, "Restored " + messageHistory.size() + " messages from ChatHistoryRepository.");
+                restoreActiveCandidateFromHistory();
+            } else {
+                initWelcomeMessage();
+            }
         } else {
             initWelcomeMessage();
         }
@@ -336,7 +424,9 @@ public class GeminiChatManager {
                         "「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することも可能です。"
         );
         messageHistory.add(welcome);
-        historyRepository.saveHistory(messageHistory);
+        if (historyRepository != null) {
+            historyRepository.saveHistory(messageHistory);
+        }
         notifyMessageAdded(welcome);
     }
 
@@ -405,7 +495,9 @@ public class GeminiChatManager {
 
             ChatMessage aiReply = new ChatMessage(ChatMessage.Sender.AI, "承知いたしました。先ほどの登録候補は破棄しました。他にお手伝いできることはありますか？");
             messageHistory.add(aiReply);
-            historyRepository.saveHistory(messageHistory);
+            if (historyRepository != null) {
+                historyRepository.saveHistory(messageHistory);
+            }
             notifyMessageAdded(userMessage);
             notifyMessageAdded(aiReply);
             return;
@@ -415,7 +507,9 @@ public class GeminiChatManager {
         if (activeCandidate != null && activeCandidate.isModifiable() && GeminiPromptBuilder.isConfirmationRequest(cleanText)) {
             ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
             messageHistory.add(userMessage);
-            historyRepository.saveHistory(messageHistory);
+            if (historyRepository != null) {
+                historyRepository.saveHistory(messageHistory);
+            }
             notifyMessageAdded(userMessage);
 
             if (activeCandidate.getType() == PendingCandidate.Type.MEAL) {
@@ -426,7 +520,9 @@ public class GeminiChatManager {
                     ChatMessage aiConfirmMsg = new ChatMessage(ChatMessage.Sender.AI, confirmAiReply);
                     synchronized (GeminiChatManager.this) {
                         messageHistory.add(aiConfirmMsg);
-                        historyRepository.saveHistory(messageHistory);
+                        if (historyRepository != null) {
+                            historyRepository.saveHistory(messageHistory);
+                        }
                     }
                     notifyMessageAdded(aiConfirmMsg);
                 });
@@ -438,7 +534,9 @@ public class GeminiChatManager {
                 String confirmAiReply = "「" + recipe.getName() + "」をトレーニングレシピに追加しました。";
                 ChatMessage aiConfirmMsg = new ChatMessage(ChatMessage.Sender.AI, confirmAiReply);
                 messageHistory.add(aiConfirmMsg);
-                historyRepository.saveHistory(messageHistory);
+                if (historyRepository != null) {
+                    historyRepository.saveHistory(messageHistory);
+                }
                 notifyMessageAdded(aiConfirmMsg);
                 return;
             }
@@ -464,7 +562,9 @@ public class GeminiChatManager {
             }
             ChatMessage aiReply = new ChatMessage(ChatMessage.Sender.AI, clarifyText);
             messageHistory.add(aiReply);
-            historyRepository.saveHistory(messageHistory);
+            if (historyRepository != null) {
+                historyRepository.saveHistory(messageHistory);
+            }
             notifyMessageAdded(userMessage);
             notifyMessageAdded(aiReply);
             return;
@@ -479,7 +579,9 @@ public class GeminiChatManager {
 
         ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
         messageHistory.add(userMessage);
-        historyRepository.saveHistory(messageHistory);
+        if (historyRepository != null) {
+            historyRepository.saveHistory(messageHistory);
+        }
         notifyMessageAdded(userMessage);
 
         executeApiTransmission(cleanText, pastHistory, false, isCandidateMod ? activeCandidate : null);
@@ -500,7 +602,9 @@ public class GeminiChatManager {
             ChatMessage last = messageHistory.get(messageHistory.size() - 1);
             if (last.isError()) {
                 messageHistory.remove(messageHistory.size() - 1);
-                historyRepository.saveHistory(messageHistory);
+                if (historyRepository != null) {
+                    historyRepository.saveHistory(messageHistory);
+                }
                 notifyHistoryReload();
             }
         }
@@ -509,21 +613,19 @@ public class GeminiChatManager {
         executeApiTransmission(cleanText, pastHistory, true, null);
     }
 
-    /**
-     * Core API transmission:
-     * - Context is built by ConversationContextManager (token-budgeted, no API call)
-     * - Chat API is executed with multi-key rotation on 429
-     * - Compression is deferred to background after successful chat response
-     */
-    private synchronized void executeApiTransmission(String cleanText, List<ChatMessage> pastHistory, boolean isRetry, PendingCandidate pendingRevisionCandidate) {
-        if (!keyManager.hasValidKey()) {
+    private void executeApiTransmission(String cleanText, List<ChatMessage> pastHistory, boolean isRetry, PendingCandidate pendingRevisionCandidate) {
+        if (keyManager == null || !keyManager.hasValidKey()) {
             ChatMessage errMessage = new ChatMessage(
                     ChatMessage.Sender.SYSTEM,
                     "Gemini APIキーが設定されていません。右上の設定アイコンからAPIキーを登録してください。",
                     true
             );
-            messageHistory.add(errMessage);
-            historyRepository.saveHistory(messageHistory);
+            synchronized (this) {
+                messageHistory.add(errMessage);
+                if (historyRepository != null) {
+                    historyRepository.saveHistory(messageHistory);
+                }
+            }
             notifyMessageAdded(errMessage);
             return;
         }
@@ -531,202 +633,250 @@ public class GeminiChatManager {
         setLoading(true);
         notifyRetryState(null);
 
-        // ─── Determine target recipe based on mode ───
-        ContextScope activeScope = this.contextScope;
-        TrainingRecipe targetRecipe = null;
-
-        if (activeScope == ContextScope.CURRENT_RECIPE) {
-            targetRecipe = contextProvider.getCurrentRecipe();
-        } else if (activeScope == ContextScope.SELECTED_RECIPE) {
-            targetRecipe = getSelectedRecipe();
-            if (targetRecipe == null) {
-                // Recipe was deleted -> Fallback to NONE safely
-                activeScope = ContextScope.NONE;
-                setContextScope(ContextScope.NONE);
-            }
-        } else {
-            // Mode: NONE -> Do not fetch recipes, keep targetRecipe null
-            targetRecipe = null;
-        }
-
-        // ─── Build AI Context (0ms, no API call) ───
-
-        // 1. Select recent conversation messages (token-budgeted)
-        List<ChatMessage> recentMessages = contextManager.buildRecentConversation(pastHistory);
-
-        // 2. Check intent: revision vs recipe creation vs meal log vs general chat
-        boolean isRecipeRequest = false;
-        boolean isMealLog = false;
-        String systemInstruction;
-
-        if (pendingRevisionCandidate != null) {
-            pendingRevisionCandidate.markEditing();
-            if (pendingRevisionCandidate.getType() == PendingCandidate.Type.RECIPE) {
-                isRecipeRequest = true;
-                systemInstruction = GeminiPromptBuilder.buildRecipeRevisionInstruction(
-                        pendingRevisionCandidate.getRecipe(), cleanText, memoryManager.getMemory());
-            } else {
-                isMealLog = true;
-                String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
-                String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
-                systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
-                        cleanText,
-                        pendingRevisionCandidate.getMeal(),
-                        todayDate,
-                        todayTime
-                );
-            }
-        } else {
-            isRecipeRequest = GeminiPromptBuilder.isRecipeCreationRequest(cleanText);
-            ChatMessage recentProposedMeal = getRecentUnsavedProposedMeal();
-            boolean isMealMod = (recentProposedMeal != null && GeminiPromptBuilder.isMealModificationRequest(cleanText));
-            isMealLog = GeminiPromptBuilder.isMealLogRequest(cleanText) || isMealMod;
-
-            if (isRecipeRequest) {
-                systemInstruction = GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memoryManager.getMemory());
-            } else if (isMealLog) {
-                String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
-                String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
-                systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
-                        cleanText,
-                        isMealMod && recentProposedMeal != null ? recentProposedMeal.getProposedMealRecord() : null,
-                        todayDate,
-                        todayTime
-                );
-            } else {
-                String nutritionContextText = null;
-                if (this.nutritionScope != NutritionScope.NONE) {
-                    String targetDate = getEffectiveNutritionDate();
-                    if (targetDate != null) {
-                        nutritionContextText = nutritionCompressor.buildCompactNutritionContext(targetDate);
-                    }
-                }
-                systemInstruction = GeminiPromptBuilder.buildSystemInstruction(activeScope, targetRecipe, memoryManager.getMemory(), this.nutritionScope, nutritionContextText);
-            }
-        }
-
-        // 3. Log context metrics
-        contextManager.logContextMetrics(
-                pastHistory, systemInstruction, recentMessages, cleanText, false);
-
-        // ─── Send Chat / Recipe / Meal API (with auto-rotation on 429) ───
-        GeminiClient.GeminiCallback apiCallback = new GeminiClient.GeminiCallback() {
-            @Override
-            public void onSuccess(String responseText) {
-                setLoading(false);
-                notifyRetryState(null);
-
-                // Parse response (plain text for normal chat, Structured JSON for recipe or meal creation)
-                GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
-
-                ChatMessage aiMessage;
-                if (parsed.hasProposedMealRecord()) {
-                    if (pendingRevisionCandidate != null) {
-                        pendingRevisionCandidate.markDiscarded();
-                        ChatMessage oldMsg = findMessageById(pendingRevisionCandidate.getMessageId());
-                        if (oldMsg != null) {
-                            oldMsg.setMealDiscarded(true);
-                            oldMsg.setCandidateState(PendingCandidate.State.DISCARDED);
-                            notifyMessageUpdated(oldMsg);
-                        }
-                    } else if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.MEAL) {
-                        activeCandidate.markDiscarded();
-                    }
-                    aiMessage = new ChatMessage(
-                            ChatMessage.Sender.AI,
-                            parsed.getMessageText().isEmpty() ? "食事記録候補を生成しました。内容を確認し、カレンダーへ追加できます。" : parsed.getMessageText(),
-                            parsed.getProposedMealRecord()
-                    );
-                    PendingCandidate newCandidate = new PendingCandidate(aiMessage.getId(), parsed.getProposedMealRecord());
-                    activeCandidate = newCandidate;
-                    aiMessage.setCandidateId(newCandidate.getId());
-                    aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
-                } else if (parsed.hasProposedRecipe()) {
-                    if (pendingRevisionCandidate != null) {
-                        pendingRevisionCandidate.markDiscarded();
-                        ChatMessage oldMsg = findMessageById(pendingRevisionCandidate.getMessageId());
-                        if (oldMsg != null) {
-                            oldMsg.setRecipeCancelled(true);
-                            oldMsg.setCandidateState(PendingCandidate.State.DISCARDED);
-                            notifyMessageUpdated(oldMsg);
-                        }
-                    } else if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.RECIPE) {
-                        activeCandidate.markDiscarded();
-                    }
-                    aiMessage = new ChatMessage(
-                            ChatMessage.Sender.AI,
-                            parsed.getMessageText().isEmpty() ? "新しいトレーニングレシピを生成しました。" : parsed.getMessageText(),
-                            parsed.getProposedRecipe()
-                    );
-                    PendingCandidate newCandidate = new PendingCandidate(aiMessage.getId(), parsed.getProposedRecipe());
-                    activeCandidate = newCandidate;
-                    aiMessage.setCandidateId(newCandidate.getId());
-                    aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
-                } else {
-                    aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
-                }
-
+        Executor exec = (chatExecutor != null) ? chatExecutor : Runnable::run;
+        exec.execute(() -> {
+            try {
+                // ─── Determine target recipe based on mode ───
+                ContextScope activeScope;
+                TrainingRecipe targetRecipe = null;
                 synchronized (GeminiChatManager.this) {
-                    messageHistory.add(aiMessage);
-                    // Immediately persist AI response to complete history
-                    historyRepository.saveHistory(messageHistory);
+                    activeScope = GeminiChatManager.this.contextScope;
                 }
-                notifyMessageAdded(aiMessage);
 
-                // ─── Deferred Compression Check ───
-                triggerDeferredCompressionIfNeeded();
-            }
+                if (activeScope == ContextScope.CURRENT_RECIPE) {
+                    targetRecipe = (contextProvider != null) ? contextProvider.getCurrentRecipe() : null;
+                } else if (activeScope == ContextScope.SELECTED_RECIPE) {
+                    targetRecipe = getSelectedRecipe();
+                    if (targetRecipe == null) {
+                        // Recipe was deleted -> Fallback to NONE safely
+                        activeScope = ContextScope.NONE;
+                        setContextScope(ContextScope.NONE);
+                    }
+                } else {
+                    // Mode: NONE -> Do not fetch recipes, keep targetRecipe null
+                    targetRecipe = null;
+                }
 
-            @Override
-            public void onError(String errorMessage) {
+                // ─── Build AI Context (0ms, no API call) ───
+
+                // 1. Select recent conversation messages (token-budgeted)
+                List<ChatMessage> recentMessages = (contextManager != null)
+                        ? contextManager.buildRecentConversation(pastHistory)
+                        : new ArrayList<>(pastHistory);
+
+                // 2. Check intent: revision vs recipe creation vs meal log vs general chat
+                boolean isRecipeRequest = false;
+                boolean isMealLog = false;
+                String systemInstruction;
+
+                com.example.trigger_timer.ai.model.ConversationMemory memory = (memoryManager != null) ? memoryManager.getMemory() : null;
+
+                if (pendingRevisionCandidate != null) {
+                    pendingRevisionCandidate.markEditing();
+                    if (pendingRevisionCandidate.getType() == PendingCandidate.Type.RECIPE) {
+                        isRecipeRequest = true;
+                        systemInstruction = GeminiPromptBuilder.buildRecipeRevisionInstruction(
+                                pendingRevisionCandidate.getRecipe(), cleanText, memory);
+                    } else {
+                        isMealLog = true;
+                        String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
+                        String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
+                        systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
+                                cleanText,
+                                pendingRevisionCandidate.getMeal(),
+                                todayDate,
+                                todayTime
+                        );
+                    }
+                } else {
+                    isRecipeRequest = GeminiPromptBuilder.isRecipeCreationRequest(cleanText);
+                    ChatMessage recentProposedMeal = getRecentUnsavedProposedMeal();
+                    boolean isMealMod = (recentProposedMeal != null && GeminiPromptBuilder.isMealModificationRequest(cleanText));
+                    isMealLog = GeminiPromptBuilder.isMealLogRequest(cleanText) || isMealMod;
+
+                    if (isRecipeRequest) {
+                        systemInstruction = GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memory);
+                    } else if (isMealLog) {
+                        String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
+                        String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
+                        systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
+                                cleanText,
+                                isMealMod && recentProposedMeal != null ? recentProposedMeal.getProposedMealRecord() : null,
+                                todayDate,
+                                todayTime
+                        );
+                    } else {
+                        String nutritionContextText = null;
+                        NutritionScope activeNutritionScope;
+                        synchronized (GeminiChatManager.this) {
+                            activeNutritionScope = GeminiChatManager.this.nutritionScope;
+                        }
+                        if (activeNutritionScope != NutritionScope.NONE && nutritionCompressor != null) {
+                            String targetDate = getEffectiveNutritionDate();
+                            if (targetDate != null) {
+                                nutritionContextText = nutritionCompressor.buildCompactNutritionContext(targetDate);
+                            }
+                        }
+                        systemInstruction = GeminiPromptBuilder.buildSystemInstruction(activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
+                    }
+                }
+
+                // 3. Log context metrics
+                if (contextManager != null) {
+                    contextManager.logContextMetrics(
+                            pastHistory, systemInstruction, recentMessages, cleanText, false);
+                }
+
+                // ─── Send Chat / Recipe / Meal API (with auto-rotation on 429) ───
+                GeminiClient.GeminiCallback apiCallback = new GeminiClient.GeminiCallback() {
+                    @Override
+                    public void onSuccess(String responseText) {
+                        setLoading(false);
+                        notifyRetryState(null);
+
+                        try {
+                            // Parse response (plain text for normal chat, Structured JSON for recipe or meal creation)
+                            GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
+
+                            ChatMessage aiMessage;
+                            if (parsed.hasProposedMealRecord()) {
+                                if (pendingRevisionCandidate != null) {
+                                    pendingRevisionCandidate.markDiscarded();
+                                    ChatMessage oldMsg = findMessageById(pendingRevisionCandidate.getMessageId());
+                                    if (oldMsg != null) {
+                                        oldMsg.setMealDiscarded(true);
+                                        oldMsg.setCandidateState(PendingCandidate.State.DISCARDED);
+                                        notifyMessageUpdated(oldMsg);
+                                    }
+                                } else if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.MEAL) {
+                                    activeCandidate.markDiscarded();
+                                }
+                                aiMessage = new ChatMessage(
+                                        ChatMessage.Sender.AI,
+                                        parsed.getMessageText().isEmpty() ? "食事記録候補を生成しました。内容を確認し、カレンダーへ追加できます。" : parsed.getMessageText(),
+                                        parsed.getProposedMealRecord()
+                                );
+                                PendingCandidate newCandidate = new PendingCandidate(aiMessage.getId(), parsed.getProposedMealRecord());
+                                activeCandidate = newCandidate;
+                                aiMessage.setCandidateId(newCandidate.getId());
+                                aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
+                            } else if (parsed.hasProposedRecipe()) {
+                                if (pendingRevisionCandidate != null) {
+                                    pendingRevisionCandidate.markDiscarded();
+                                    ChatMessage oldMsg = findMessageById(pendingRevisionCandidate.getMessageId());
+                                    if (oldMsg != null) {
+                                        oldMsg.setRecipeCancelled(true);
+                                        oldMsg.setCandidateState(PendingCandidate.State.DISCARDED);
+                                        notifyMessageUpdated(oldMsg);
+                                    }
+                                } else if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.RECIPE) {
+                                    activeCandidate.markDiscarded();
+                                }
+                                aiMessage = new ChatMessage(
+                                        ChatMessage.Sender.AI,
+                                        parsed.getMessageText().isEmpty() ? "新しいトレーニングレシピを生成しました。" : parsed.getMessageText(),
+                                        parsed.getProposedRecipe()
+                                );
+                                PendingCandidate newCandidate = new PendingCandidate(aiMessage.getId(), parsed.getProposedRecipe());
+                                activeCandidate = newCandidate;
+                                aiMessage.setCandidateId(newCandidate.getId());
+                                aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
+                            } else {
+                                aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
+                            }
+
+                            synchronized (GeminiChatManager.this) {
+                                messageHistory.add(aiMessage);
+                                // Immediately persist AI response to complete history
+                                if (historyRepository != null) {
+                                    historyRepository.saveHistory(messageHistory);
+                                }
+                            }
+                            notifyMessageAdded(aiMessage);
+
+                            // ─── Deferred Compression Check ───
+                            triggerDeferredCompressionIfNeeded();
+                        } catch (Throwable t) {
+                            Log.e(TAG, "Error handling Gemini success response", t);
+                            ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, "応答の解析中にエラーが発生しました: " + t.getMessage(), true);
+                            synchronized (GeminiChatManager.this) {
+                                messageHistory.add(errMessage);
+                                if (historyRepository != null) {
+                                    historyRepository.saveHistory(messageHistory);
+                                }
+                            }
+                            notifyMessageAdded(errMessage);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String errorMessage) {
+                        setLoading(false);
+                        notifyRetryState(null);
+                        ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
+                        errMessage.setRetryable(true);
+                        errMessage.setRetryUserText(cleanText);
+
+                        synchronized (GeminiChatManager.this) {
+                            messageHistory.add(errMessage);
+                            if (historyRepository != null) {
+                                historyRepository.saveHistory(messageHistory);
+                            }
+                        }
+                        notifyMessageAdded(errMessage);
+                    }
+
+                    @Override
+                    public void onRetry(int attempt, int maxRetries, long delayMs) {
+                        String retryMsg = "Geminiへの接続が一時的に混雑しています。再接続しています... (試行 " + attempt + "/" + maxRetries + ")";
+                        notifyRetryState(retryMsg);
+                    }
+
+                    @Override
+                    public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
+                        String rotMsg = "利用制限（429）を検知したため、「" + newKeyName + "」へ切り替えて再試行中... (" + (keyIndex + 1) + "/" + totalKeys + ")";
+                        notifyRetryState(rotMsg);
+                    }
+                };
+
+                if (isRecipeRequest) {
+                    geminiClient.generateRecipeContent(
+                            systemInstruction,
+                            recentMessages,
+                            cleanText,
+                            apiCallback
+                    );
+                } else if (isMealLog) {
+                    geminiClient.generateMealAnalysisContent(
+                            systemInstruction,
+                            recentMessages,
+                            cleanText,
+                            apiCallback
+                    );
+                } else {
+                    geminiClient.generateChatContent(
+                            systemInstruction,
+                            recentMessages,
+                            cleanText,
+                            apiCallback
+                    );
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "Unexpected error in executeApiTransmission", t);
                 setLoading(false);
                 notifyRetryState(null);
-                ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
+                ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, "リクエスト処理中にエラーが発生しました: " + t.getMessage(), true);
                 errMessage.setRetryable(true);
                 errMessage.setRetryUserText(cleanText);
-
                 synchronized (GeminiChatManager.this) {
                     messageHistory.add(errMessage);
-                    historyRepository.saveHistory(messageHistory);
+                    if (historyRepository != null) {
+                        historyRepository.saveHistory(messageHistory);
+                    }
                 }
                 notifyMessageAdded(errMessage);
             }
-
-            @Override
-            public void onRetry(int attempt, int maxRetries, long delayMs) {
-                String retryMsg = "Geminiへの接続が一時的に混雑しています。再接続しています... (試行 " + attempt + "/" + maxRetries + ")";
-                notifyRetryState(retryMsg);
-            }
-
-            @Override
-            public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
-                String rotMsg = "利用制限（429）を検知したため、「" + newKeyName + "」へ切り替えて再試行中... (" + (keyIndex + 1) + "/" + totalKeys + ")";
-                notifyRetryState(rotMsg);
-            }
-        };
-
-        if (isRecipeRequest) {
-            geminiClient.generateRecipeContent(
-                    systemInstruction,
-                    recentMessages,
-                    cleanText,
-                    apiCallback
-            );
-        } else if (isMealLog) {
-            geminiClient.generateMealAnalysisContent(
-                    systemInstruction,
-                    recentMessages,
-                    cleanText,
-                    apiCallback
-            );
-        } else {
-            geminiClient.generateChatContent(
-                    systemInstruction,
-                    recentMessages,
-                    cleanText,
-                    apiCallback
-            );
-        }
+        });
     }
 
     /**
@@ -734,55 +884,78 @@ public class GeminiChatManager {
      * Runs AFTER a successful chat response, not during it.
      */
     private void triggerDeferredCompressionIfNeeded() {
-        List<ChatMessage> currentHistory;
-        synchronized (this) {
-            currentHistory = new ArrayList<>(messageHistory);
-        }
+        Executor compExecutor = (geminiClient != null && geminiClient.getCompressionExecutor() != null)
+                ? geminiClient.getCompressionExecutor()
+                : Runnable::run;
 
-        if (!contextManager.shouldTriggerCompression(currentHistory)) {
-            return;
-        }
-
-        contextManager.setCompressionPending(true);
-        Log.d(TAG, "Deferred compression triggered (background, non-blocking).");
-
-        List<ChatMessage> messagesToCompress = contextManager.getMessagesToCompress(currentHistory);
-        int newCompressedCount = contextManager.getNewCompressedCountAfter(currentHistory);
-
-        String activeKey = keyManager.getActiveRawKey();
-        compressionManager.executeCompression(
-                activeKey,
-                messagesToCompress,
-                new ConversationCompressionManager.CompressionCallback() {
-                    @Override
-                    public void onSuccess(com.example.trigger_timer.ai.model.ConversationMemory compressedMemory,
-                                          int originalTokens, int compressedTokens) {
-                        contextManager.onCompressionComplete(newCompressedCount);
-                        Log.d(TAG, String.format(
-                                "Deferred compression success: compressedCount=%d, origTokens=%d, compTokens=%d",
-                                newCompressedCount, originalTokens, compressedTokens));
-                    }
-
-                    @Override
-                    public void onError(String errorMessage) {
-                        contextManager.setCompressionPending(false);
-                        Log.w(TAG, "Deferred compression failed (non-critical): " + errorMessage);
-                        // Compression failure is non-fatal; next chat will retry if needed
-                    }
+        compExecutor.execute(() -> {
+            try {
+                if (contextManager == null || compressionManager == null || keyManager == null) {
+                    return;
                 }
-        );
+
+                List<ChatMessage> currentHistory;
+                synchronized (GeminiChatManager.this) {
+                    currentHistory = new ArrayList<>(messageHistory);
+                }
+
+                if (!contextManager.shouldTriggerCompression(currentHistory)) {
+                    return;
+                }
+
+                contextManager.setCompressionPending(true);
+                Log.d(TAG, "Deferred compression triggered (background, non-blocking).");
+
+                List<ChatMessage> messagesToCompress = contextManager.getMessagesToCompress(currentHistory);
+                int newCompressedCount = contextManager.getNewCompressedCountAfter(currentHistory);
+
+                String activeKey = keyManager.getActiveRawKey();
+                compressionManager.executeCompression(
+                        activeKey,
+                        messagesToCompress,
+                        new ConversationCompressionManager.CompressionCallback() {
+                            @Override
+                            public void onSuccess(com.example.trigger_timer.ai.model.ConversationMemory compressedMemory,
+                                                  int originalTokens, int compressedTokens) {
+                                contextManager.onCompressionComplete(newCompressedCount);
+                                Log.d(TAG, String.format(
+                                        "Deferred compression success: compressedCount=%d, origTokens=%d, compTokens=%d",
+                                        newCompressedCount, originalTokens, compressedTokens));
+                            }
+
+                            @Override
+                            public void onError(String errorMessage) {
+                                contextManager.setCompressionPending(false);
+                                contextManager.onCompressionFailed();
+                                Log.w(TAG, "Deferred compression failed (non-critical): " + errorMessage);
+                                // Compression failure is non-fatal; next chat will retry if needed
+                            }
+                        }
+                );
+            } catch (Throwable t) {
+                Log.w(TAG, "Unexpected error in triggerDeferredCompressionIfNeeded", t);
+                if (contextManager != null) {
+                    contextManager.setCompressionPending(false);
+                    contextManager.onCompressionFailed();
+                }
+            }
+        });
     }
 
     public synchronized void addSystemNotification(String text) {
         ChatMessage sysMsg = new ChatMessage(ChatMessage.Sender.SYSTEM, text);
         messageHistory.add(sysMsg);
-        historyRepository.saveHistory(messageHistory);
+        if (historyRepository != null) {
+            historyRepository.saveHistory(messageHistory);
+        }
         notifyMessageAdded(sysMsg);
     }
 
     public synchronized void notifyMessageUpdated(ChatMessage message) {
-        historyRepository.saveHistory(messageHistory);
-        mainHandler.post(() -> {
+        if (historyRepository != null) {
+            historyRepository.saveHistory(messageHistory);
+        }
+        postToMain(() -> {
             for (ChatListener l : listeners) {
                 l.onMessageUpdated(message);
             }
@@ -794,10 +967,18 @@ public class GeminiChatManager {
      * Ensures no stale context is sent to Gemini after reset.
      */
     public synchronized void clearHistory() {
+        setLoading(false);
+        notifyRetryState(null);
         messageHistory.clear();
-        historyRepository.clearHistory();
-        memoryManager.clearMemory();
-        contextManager.resetState();  // Reset compression tracking
+        if (historyRepository != null) {
+            historyRepository.clearHistory();
+        }
+        if (memoryManager != null) {
+            memoryManager.clearMemory();
+        }
+        if (contextManager != null) {
+            contextManager.resetState();  // Reset compression tracking
+        }
         activeCandidate = null;
         initWelcomeMessage();
         notifyHistoryReload();
@@ -805,7 +986,7 @@ public class GeminiChatManager {
 
     private void setLoading(boolean loading) {
         this.isLoading = loading;
-        mainHandler.post(() -> {
+        postToMain(() -> {
             for (ChatListener l : listeners) {
                 l.onLoadingStateChanged(loading);
             }
@@ -813,7 +994,7 @@ public class GeminiChatManager {
     }
 
     private void notifyRetryState(String retryMessage) {
-        mainHandler.post(() -> {
+        postToMain(() -> {
             for (ChatListener l : listeners) {
                 l.onRetryStateChanged(retryMessage);
             }
@@ -821,7 +1002,7 @@ public class GeminiChatManager {
     }
 
     private void notifyMessageAdded(ChatMessage message) {
-        mainHandler.post(() -> {
+        postToMain(() -> {
             for (ChatListener l : listeners) {
                 l.onMessageAdded(message);
             }
@@ -836,76 +1017,115 @@ public class GeminiChatManager {
             return;
         }
 
-        if (!keyManager.hasValidKey()) {
+        if (keyManager == null || !keyManager.hasValidKey()) {
             ChatMessage errMessage = new ChatMessage(
                     ChatMessage.Sender.SYSTEM,
                     "Gemini APIキーが設定されていません。右上の設定アイコンからAPIキーを登録してください。",
                     true
             );
             messageHistory.add(errMessage);
-            historyRepository.saveHistory(messageHistory);
+            if (historyRepository != null) {
+                historyRepository.saveHistory(messageHistory);
+            }
             notifyMessageAdded(errMessage);
             return;
         }
 
-        String base64Image = android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP);
-        String promptText = (userPrompt != null && !userPrompt.trim().isEmpty())
-                ? userPrompt.trim()
-                : "この食事の写真を解析して、内容と推定栄養素を教えてください。";
-
-        ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, promptText, base64Image);
-        messageHistory.add(userMessage);
-        historyRepository.saveHistory(messageHistory);
-        notifyMessageAdded(userMessage);
-
         setLoading(true);
         notifyRetryState("食事写真を解析中...");
 
-        geminiClient.analyzeFoodPhoto(imageBytes, "image/jpeg", promptText, new GeminiClient.GeminiCallback() {
-            @Override
-            public void onSuccess(String responseText) {
-                setLoading(false);
-                notifyRetryState(null);
+        Executor exec = (chatExecutor != null) ? chatExecutor : Runnable::run;
+        exec.execute(() -> {
+            try {
+                String base64Image = ImageUtils.encodeToBase64(imageBytes);
+                String promptText = (userPrompt != null && !userPrompt.trim().isEmpty())
+                        ? userPrompt.trim()
+                        : "この食事の写真を解析して、内容と推定栄養素を教えてください。";
 
-                GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
-                ChatMessage aiMessage;
-                if (parsed.hasProposedMealRecord()) {
-                    aiMessage = new ChatMessage(
-                            ChatMessage.Sender.AI,
-                            parsed.getMessageText().isEmpty() ? "食事内容と栄養素を推定しました。内容を確認し、食事記録として保存できます。" : parsed.getMessageText(),
-                            parsed.getProposedMealRecord()
-                    );
-                } else {
-                    aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
-                }
-
+                ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, promptText, base64Image);
                 synchronized (GeminiChatManager.this) {
-                    messageHistory.add(aiMessage);
-                    historyRepository.saveHistory(messageHistory);
+                    messageHistory.add(userMessage);
+                    if (historyRepository != null) {
+                        historyRepository.saveHistory(messageHistory);
+                    }
                 }
-                notifyMessageAdded(aiMessage);
-            }
+                notifyMessageAdded(userMessage);
 
-            @Override
-            public void onError(String errorMessage) {
+                geminiClient.analyzeFoodPhoto(imageBytes, "image/jpeg", promptText, new GeminiClient.GeminiCallback() {
+                    @Override
+                    public void onSuccess(String responseText) {
+                        setLoading(false);
+                        notifyRetryState(null);
+
+                        try {
+                            GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
+                            ChatMessage aiMessage;
+                            if (parsed.hasProposedMealRecord()) {
+                                aiMessage = new ChatMessage(
+                                        ChatMessage.Sender.AI,
+                                        parsed.getMessageText().isEmpty() ? "食事内容と栄養素を推定しました。内容を確認し、食事記録として保存できます。" : parsed.getMessageText(),
+                                        parsed.getProposedMealRecord()
+                                );
+                            } else {
+                                aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
+                            }
+
+                            synchronized (GeminiChatManager.this) {
+                                messageHistory.add(aiMessage);
+                                if (historyRepository != null) {
+                                    historyRepository.saveHistory(messageHistory);
+                                }
+                            }
+                            notifyMessageAdded(aiMessage);
+                        } catch (Throwable t) {
+                            Log.e(TAG, "Error handling photo response", t);
+                            ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, "画像解析結果の処理中にエラーが発生しました: " + t.getMessage(), true);
+                            synchronized (GeminiChatManager.this) {
+                                messageHistory.add(errMessage);
+                                if (historyRepository != null) {
+                                    historyRepository.saveHistory(messageHistory);
+                                }
+                            }
+                            notifyMessageAdded(errMessage);
+                        }
+                    }
+
+                    @Override
+                    public void onError(String errorMessage) {
+                        setLoading(false);
+                        notifyRetryState(null);
+                        ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
+                        synchronized (GeminiChatManager.this) {
+                            messageHistory.add(errMessage);
+                            if (historyRepository != null) {
+                                historyRepository.saveHistory(messageHistory);
+                            }
+                        }
+                        notifyMessageAdded(errMessage);
+                    }
+
+                    @Override
+                    public void onRetry(int attempt, int maxRetries, long delayMs) {
+                        notifyRetryState("Geminiへの接続が一時的に混雑しています。再接続中... (試行 " + attempt + "/" + maxRetries + ")");
+                    }
+
+                    @Override
+                    public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
+                        notifyRetryState("利用制限（429）を検知したため、「" + newKeyName + "」へ切り替えて画像解析を再試行中...");
+                    }
+                });
+            } catch (Throwable t) {
+                Log.e(TAG, "Unexpected error in sendPhotoMessage", t);
                 setLoading(false);
                 notifyRetryState(null);
-                ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errorMessage, true);
+                ChatMessage errMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, "画像解析リクエストの送信中にエラーが発生しました: " + t.getMessage(), true);
                 synchronized (GeminiChatManager.this) {
                     messageHistory.add(errMessage);
-                    historyRepository.saveHistory(messageHistory);
+                    if (historyRepository != null) {
+                        historyRepository.saveHistory(messageHistory);
+                    }
                 }
                 notifyMessageAdded(errMessage);
-            }
-
-            @Override
-            public void onRetry(int attempt, int maxRetries, long delayMs) {
-                notifyRetryState("Geminiへの接続が一時的に混雑しています。再接続中... (試行 " + attempt + "/" + maxRetries + ")");
-            }
-
-            @Override
-            public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
-                notifyRetryState("利用制限（429）を検知したため、「" + newKeyName + "」へ切り替えて画像解析を再試行中...");
             }
         });
     }
@@ -928,7 +1148,7 @@ public class GeminiChatManager {
         if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.MEAL && activeCandidate.isConfirmed()) {
             addSystemNotification("「" + meal.getName() + "」はすでにカレンダーに保存済みです。");
             if (callback != null) {
-                mainHandler.post(() -> callback.onMealSaved(meal));
+                postToMain(() -> callback.onMealSaved(meal));
             }
             return;
         }
@@ -946,11 +1166,15 @@ public class GeminiChatManager {
                     activeCandidate.markConfirmed();
                 }
                 notifyMessageUpdated(message);
-                historyRepository.saveHistory(messageHistory);
-                nutritionCompressor.invalidateCacheForDate(meal.getDateString());
+                if (historyRepository != null) {
+                    historyRepository.saveHistory(messageHistory);
+                }
+                if (nutritionCompressor != null) {
+                    nutritionCompressor.invalidateCacheForDate(meal.getDateString());
+                }
                 addSystemNotification("「" + meal.getName() + "」を" + meal.getDateString() + "の食事記録に保存しました。");
                 if (callback != null) {
-                    mainHandler.post(() -> callback.onMealSaved(meal));
+                    postToMain(() -> callback.onMealSaved(meal));
                 }
             }
 
@@ -974,7 +1198,9 @@ public class GeminiChatManager {
             return;
         }
 
-        recipeManager.saveRecipe(recipe);
+        if (recipeManager != null) {
+            recipeManager.saveRecipe(recipe);
+        }
         if (message != null) {
             message.setRecipeAdded(true);
             message.setCandidateState(PendingCandidate.State.CONFIRMED);
@@ -983,7 +1209,9 @@ public class GeminiChatManager {
         if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.RECIPE) {
             activeCandidate.markConfirmed();
         }
-        historyRepository.saveHistory(messageHistory);
+        if (historyRepository != null) {
+            historyRepository.saveHistory(messageHistory);
+        }
         addSystemNotification("「" + recipe.getName() + "」をトレーニングレシピに追加しました。");
     }
 
@@ -1000,7 +1228,9 @@ public class GeminiChatManager {
             activeCandidate.markHidden();
         }
         notifyMessageUpdated(message);
-        historyRepository.saveHistory(messageHistory);
+        if (historyRepository != null) {
+            historyRepository.saveHistory(messageHistory);
+        }
     }
 
     /**
@@ -1016,7 +1246,9 @@ public class GeminiChatManager {
             activeCandidate.markHidden();
         }
         notifyMessageUpdated(message);
-        historyRepository.saveHistory(messageHistory);
+        if (historyRepository != null) {
+            historyRepository.saveHistory(messageHistory);
+        }
     }
 
     /**
@@ -1027,7 +1259,7 @@ public class GeminiChatManager {
     }
 
     private void notifyHistoryReload() {
-        mainHandler.post(() -> {
+        postToMain(() -> {
             for (ChatListener l : listeners) {
                 l.onHistoryReloaded();
             }

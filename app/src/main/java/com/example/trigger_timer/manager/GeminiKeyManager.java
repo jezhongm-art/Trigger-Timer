@@ -64,6 +64,19 @@ public class GeminiKeyManager {
         loadKeys();
     }
 
+    /**
+     * Test constructor allowing injection of mock keys without SharedPreferences/Keystore.
+     */
+    public GeminiKeyManager(List<ApiKeyEntry> testKeys) {
+        this.preferences = null;
+        if (testKeys != null) {
+            this.keyList.addAll(testKeys);
+            if (!keyList.isEmpty()) {
+                this.activeKeyId = keyList.get(0).getId();
+            }
+        }
+    }
+
     public static synchronized GeminiKeyManager getInstance(Context context) {
         if (instance == null) {
             instance = new GeminiKeyManager(context);
@@ -155,17 +168,22 @@ public class GeminiKeyManager {
         for (ApiKeyEntry entry : keyList) {
             if (entry.isEnabled()) {
                 activeKeyId = entry.getId();
-                preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+                if (preferences != null) {
+                    preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+                }
                 return;
             }
         }
 
         // If none are enabled, keep first key as fallback activeKeyId
         activeKeyId = keyList.get(0).getId();
-        preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+        if (preferences != null) {
+            preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+        }
     }
 
     private synchronized void saveKeysToPreferences() {
+        if (preferences == null) return;
         try {
             JSONArray array = new JSONArray();
             for (ApiKeyEntry entry : keyList) {
@@ -296,7 +314,9 @@ public class GeminiKeyManager {
 
         if (candidate != null) {
             this.activeKeyId = candidate.getId();
-            preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+            if (preferences != null) {
+                preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+            }
             int toIndex = getKeyIndex(candidate.getId());
             Log.i(TAG, String.format("[GeminiKeyManager] rotate from=%d to=%d (keyName=%s)", fromIndex, toIndex, candidate.getName()));
             return candidate;
@@ -319,7 +339,9 @@ public class GeminiKeyManager {
             entry.setLastStatusCode(200);
             entry.setLastStatusMessage("接続可能");
             this.activeKeyId = keyId;
-            preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+            if (preferences != null) {
+                preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+            }
             int index = getKeyIndex(keyId);
             Log.i(TAG, String.format("[GeminiKeyManager] success keyIndex=%d (keyName=%s)", index, entry.getName()));
         }
@@ -442,7 +464,9 @@ public class GeminiKeyManager {
         ApiKeyEntry entry = findEntryById(id);
         if (entry != null && entry.isEnabled()) {
             this.activeKeyId = id;
-            preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+            if (preferences != null) {
+                preferences.edit().putString(KEY_ACTIVE_KEY_ID, activeKeyId).apply();
+            }
             Log.i(TAG, "Manually set active key: " + entry.getName());
         }
     }

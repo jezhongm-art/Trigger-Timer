@@ -32,14 +32,16 @@ public class NutritionContextCompressor {
     private final MealRepository repository;
     private final Map<String, String> summaryCache = new ConcurrentHashMap<>();
 
-    private NutritionContextCompressor(Context context) {
-        this.repository = MealRepository.getInstance(context);
-        this.repository.addListener(this::invalidateCacheForDate);
+    public NutritionContextCompressor(MealRepository repository) {
+        this.repository = repository;
+        if (this.repository != null) {
+            this.repository.addListener(this::invalidateCacheForDate);
+        }
     }
 
     public static synchronized NutritionContextCompressor getInstance(Context context) {
         if (instance == null) {
-            instance = new NutritionContextCompressor(context.getApplicationContext());
+            instance = new NutritionContextCompressor(context != null ? MealRepository.getInstance(context.getApplicationContext()) : null);
         }
         return instance;
     }
@@ -69,6 +71,10 @@ public class NutritionContextCompressor {
         String cached = summaryCache.get(targetDate);
         if (cached != null) {
             return cached;
+        }
+
+        if (repository == null) {
+            return "";
         }
 
         List<MealRecord> records = repository.getMealRecordsForDateSync(targetDate);

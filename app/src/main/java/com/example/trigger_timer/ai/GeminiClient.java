@@ -37,9 +37,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.SSLException;
 
@@ -60,10 +62,35 @@ public class GeminiClient {
 
     private static final int MAX_TRANSIENT_RETRIES = 1;
     private static final long INITIAL_RETRY_DELAY_MS = 1500L;
-    private static final int TIMEOUT_MILLIS = 60_000; // 60 seconds in milliseconds
 
-    private final ExecutorService executor = Executors.newFixedThreadPool(2);
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    // Phase 1: Request-level deadline & transport timeout constants
+    public static final long REQUEST_GLOBAL_DEADLINE_MS = 38_000L; // 38s total request budget
+    public static final long MIN_ATTEMPT_REMAINING_MS = 3_000L;    // Minimum remaining budget to attempt another call
+    private static final int TIMEOUT_MILLIS = 25_000;              // 25s SDK timeout
+    private static final int CONNECT_TIMEOUT_SECONDS = 10;
+    private static final int READ_TIMEOUT_SECONDS = 25;
+    private static final int WRITE_TIMEOUT_SECONDS = 15;
+    private static final int CALL_TIMEOUT_SECONDS = 35;
+
+    private static class NamedThreadFactory implements java.util.concurrent.ThreadFactory {
+        private final String prefix;
+        private final java.util.concurrent.atomic.AtomicInteger count = new java.util.concurrent.atomic.AtomicInteger(1);
+
+        NamedThreadFactory(String prefix) {
+            this.prefix = prefix;
+        }
+
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, prefix + "-" + count.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        }
+    }
+
+    private Executor chatExecutor = Executors.newFixedThreadPool(2, new NamedThreadFactory("gemini-chat"));
+    private Executor compressionExecutor = Executors.newSingleThreadExecutor(new NamedThreadFactory("gemini-compression"));
+    private Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Client> clientCache = new ConcurrentHashMap<>();
 
     private GeminiKeyManager keyManager;
@@ -116,6 +143,54 @@ public class GeminiClient {
         this.modelManager = modelManager;
     }
 
+    /**
+     * Backward-compatible setter that sets both chat and compression executors (e.g. for tests).
+     */
+    public void setExecutor(Executor executor) {
+        this.chatExecutor = executor;
+        this.compressionExecutor = executor;
+    }
+
+    public void setChatExecutor(Executor chatExecutor) {
+        this.chatExecutor = chatExecutor;
+    }
+
+    public Executor getChatExecutor() {
+        return chatExecutor;
+    }
+
+    public void setCompressionExecutor(Executor compressionExecutor) {
+        this.compressionExecutor = compressionExecutor;
+    }
+
+    public Executor getCompressionExecutor() {
+        return compressionExecutor;
+    }
+
+    public void shutdown() {
+        if (chatExecutor instanceof ExecutorService) {
+            ((ExecutorService) chatExecutor).shutdown();
+        }
+        if (compressionExecutor instanceof ExecutorService) {
+            ((ExecutorService) compressionExecutor).shutdown();
+        }
+    }
+
+    public void setMainHandler(Handler mainHandler) {
+        this.mainHandler = mainHandler;
+    }
+
+    private void postCallback(Runnable r) {
+        if (r == null) return;
+        try {
+            if (mainHandler == null || Looper.getMainLooper() == null || !mainHandler.post(r)) {
+                r.run();
+            }
+        } catch (Throwable t) {
+            r.run();
+        }
+    }
+
     public GeminiModelManager getModelManager() {
         return modelManager;
     }
@@ -132,10 +207,10 @@ public class GeminiClient {
             Log.d(TAG, "Initializing Google GenAI SDK Client for key hash=" + k.hashCode());
 
             OkHttpClient customHttpClient = new OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(60, TimeUnit.SECONDS)
-                    .writeTimeout(15, TimeUnit.SECONDS)
-                    .callTimeout(70, TimeUnit.SECONDS)
+                    .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true)
                     .build();
 
@@ -169,7 +244,8 @@ public class GeminiClient {
             return;
         }
 
-        executor.execute(() -> {
+        Executor targetExecutor = chatExecutor != null ? chatExecutor : Runnable::run;
+        targetExecutor.execute(() -> {
             long startTime = System.currentTimeMillis();
             List<String> modelsToTest = (modelManager != null) ? modelManager.getCandidateModels() : Collections.singletonList(GEMINI_MODEL);
             for (int i = 0; i < modelsToTest.size(); i++) {
@@ -253,14 +329,18 @@ public class GeminiClient {
         int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
         boolean hasRecipe = (systemInstruction != null && systemInstruction.contains("参照中のトレーニングレシピ"));
 
+        long startTime = System.currentTimeMillis();
+        long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
+
         executeWithModelFallbackAndKeyRotation(
                 "chat",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
                 callback,
-                System.currentTimeMillis(),
+                startTime,
                 estTokens,
                 hasRecipe,
-                contents.size()
+                contents.size(),
+                false
         );
     }
 
@@ -298,14 +378,18 @@ public class GeminiClient {
         GenerateContentConfig config = configBuilder.build();
         int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
 
+        long startTime = System.currentTimeMillis();
+        long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
+
         executeWithModelFallbackAndKeyRotation(
                 "recipe",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
                 callback,
-                System.currentTimeMillis(),
+                startTime,
                 estTokens,
                 true,
-                contents.size()
+                contents.size(),
+                false
         );
     }
 
@@ -344,14 +428,18 @@ public class GeminiClient {
         GenerateContentConfig config = configBuilder.build();
         int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
 
+        long startTime = System.currentTimeMillis();
+        long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
+
         executeWithModelFallbackAndKeyRotation(
                 "meal_analysis",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
                 callback,
-                System.currentTimeMillis(),
+                startTime,
                 estTokens,
                 false,
-                contents.size()
+                contents.size(),
+                false
         );
     }
 
@@ -385,14 +473,18 @@ public class GeminiClient {
         GenerateContentConfig config = configBuilder.build();
         int estTokens = 1500;
 
+        long startTime = System.currentTimeMillis();
+        long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
+
         executeWithModelFallbackAndKeyRotation(
                 "food_photo_analysis",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback),
+                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
                 callback,
-                System.currentTimeMillis(),
+                startTime,
                 estTokens,
                 false,
-                1
+                1,
+                false
         );
     }
 
@@ -413,214 +505,331 @@ public class GeminiClient {
                                                        int estTokens,
                                                        boolean hasRecipeContext,
                                                        int historyCount) {
+        executeWithModelFallbackAndKeyRotation(
+                operationName,
+                callable,
+                callback,
+                startTime,
+                estTokens,
+                hasRecipeContext,
+                historyCount,
+                false
+        );
+    }
+
+    /**
+     * Core execution pipeline combining 5-tier linear model fallback with API key rotation:
+     * 1. Iterates through candidate models (3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5).
+     * 2. For each model, attempts all available enabled API keys in round-robin fashion.
+     * 3. On 429: Rotates API keys on the SAME model first to preserve 3.6 / higher models.
+     * 4. On 503 / Timeout: Long timeouts rotate key on same model without same-key retry; transient 503 has bounded retry.
+     * 5. On 404 Model Not Found: Directly transitions to next model.
+     * 6. On Application bugs (400 Bad Request, NPE, etc.) or Network offline: Terminates immediately without fallback.
+     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts back to 3.6 when cooldown expires.
+     * 8. Request-level global deadline strictly dominates all retries, key rotations, and model fallbacks.
+     * 9. Compression state is isolated (isolateState=true) so background failures never pollute foreground chat keys/models.
+     */
+    public void executeWithModelFallbackAndKeyRotation(String operationName,
+                                                       ContentCallableWithModel callable,
+                                                       GeminiCallback callback,
+                                                       long startTime,
+                                                       int estTokens,
+                                                       boolean hasRecipeContext,
+                                                       int historyCount,
+                                                       boolean isolateState) {
+
+        final AtomicBoolean terminalCalled = new AtomicBoolean(false);
 
         if (keyManager == null || !keyManager.hasValidKey()) {
-            postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。");
+            postError(callback, "Gemini APIキーが設定されていません。設定画面からAPIキーを入力してください。", terminalCalled);
             return;
         }
 
-        executor.execute(() -> {
-            List<String> candidateModels = (modelManager != null)
-                    ? modelManager.getCandidateModels()
-                    : Collections.singletonList(GEMINI_MODEL);
+        final long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
 
-            int availableKeyCount = keyManager.getEnabledKeyCount();
-            Set<String> triedModels = new HashSet<>();
+        Executor targetExecutor = isolateState ? compressionExecutor : chatExecutor;
+        if (targetExecutor == null) {
+            targetExecutor = Runnable::run;
+        }
 
-            for (String currentModel : candidateModels) {
-                triedModels.add(currentModel);
-                Log.i(TAG, "[GeminiModel] request_start model=" + currentModel);
+        targetExecutor.execute(() -> {
+            try {
+                List<String> candidateModels = (modelManager != null)
+                        ? modelManager.getCandidateModels()
+                        : Collections.singletonList(GEMINI_MODEL);
 
-                Set<String> triedKeyIdsForThisModel = new HashSet<>();
-                ApiKeyEntry currentKey = keyManager.getActiveKeyEntry();
+                if (candidateModels == null || candidateModels.isEmpty()) {
+                    candidateModels = Collections.singletonList(GEMINI_MODEL);
+                }
 
-                boolean shouldFallbackToNextModel = false;
-                String modelFailureReason = null;
+                int availableKeyCount = keyManager.getEnabledKeyCount();
+                if (availableKeyCount <= 0) {
+                    postError(callback, "有効なGemini APIキーがありません。設定を確認してください。", terminalCalled);
+                    return;
+                }
 
-                while (currentKey != null && triedKeyIdsForThisModel.size() < availableKeyCount) {
-                    triedKeyIdsForThisModel.add(currentKey.getId());
-                    int keyIndex = keyManager.getKeyIndex(currentKey.getId());
-                    String rawKey = keyManager.getOrDecryptKey(currentKey);
+                Set<String> triedModels = new HashSet<>();
 
-                    if (rawKey == null || rawKey.trim().isEmpty()) {
-                        currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
-                        continue;
+                for (String currentModel : candidateModels) {
+                    // Check deadline before starting model
+                    long remainingMs = deadlineEpochMs - System.currentTimeMillis();
+                    if (remainingMs < MIN_ATTEMPT_REMAINING_MS) {
+                        Log.w(TAG, String.format("[Gemini] Global deadline exceeded before model %s (%dms remaining).", currentModel, remainingMs));
+                        postError(callback, "AIからの応答に時間がかかっています（タイムアウト）。通信環境を確認のうえ再送してください。", terminalCalled);
+                        return;
                     }
 
-                    Log.i(TAG, String.format(
-                            "[GeminiKeyManager] requestStart activeKeyIndex=%d availableKeyCount=%d (model=%s, historyCount=%d, tokensEst=%d, recipe=%b, op=%s)",
-                            keyIndex, availableKeyCount, currentModel, historyCount, estTokens, hasRecipeContext, operationName));
+                    triedModels.add(currentModel);
+                    Log.i(TAG, "[GeminiModel] request_start model=" + currentModel);
 
-                    Client client = getOrInitClient(rawKey);
-                    if (client == null) {
-                        currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
-                        continue;
-                    }
+                    Set<String> triedKeyIdsForThisModel = new HashSet<>();
+                    ApiKeyEntry currentKey = keyManager.getActiveKeyEntry();
 
-                    try {
-                        GenerateContentResponse response = callable.call(client, rawKey, currentModel);
-                        long durationMs = System.currentTimeMillis() - startTime;
+                    boolean shouldFallbackToNextModel = false;
+                    String modelFailureReason = null;
 
-                        if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
-                            String aiText = response.text().trim();
-                            keyManager.onKeySuccess(currentKey.getId());
-                            if (modelManager != null) {
-                                modelManager.onModelSuccess(currentModel);
-                            }
-                            Log.i(TAG, String.format(
-                                    "[Gemini] response_success: elapsedMs=%d, responseLength=%d, keyIndex=%d, model=%s",
-                                    durationMs, aiText.length(), keyIndex, currentModel));
-                            postSuccess(callback, aiText);
-                            return;
-                        } else {
-                            Log.w(TAG, String.format("[Gemini] request_empty_response: elapsedMs=%d, keyIndex=%d, model=%s",
-                                    durationMs, keyIndex, currentModel));
-                            postError(callback, "AIの応答を処理できませんでした（空の応答）。");
+                    while (currentKey != null && triedKeyIdsForThisModel.size() < availableKeyCount) {
+                        // Check deadline before starting key attempt
+                        remainingMs = deadlineEpochMs - System.currentTimeMillis();
+                        if (remainingMs < MIN_ATTEMPT_REMAINING_MS) {
+                            Log.w(TAG, String.format("[Gemini] Global deadline exceeded before key attempt (%dms remaining).", remainingMs));
+                            postError(callback, "AIからの応答に時間がかかっています（タイムアウト）。通信環境を確認のうえ再送してください。", terminalCalled);
                             return;
                         }
 
-                    } catch (Exception e) {
-                        long durationMs = System.currentTimeMillis() - startTime;
-                        int code = extractStatusCode(e);
-                        Throwable root = getRootCause(e);
+                        triedKeyIdsForThisModel.add(currentKey.getId());
+                        int keyIndex = keyManager.getKeyIndex(currentKey.getId());
 
-                        // 1. Application Bug Check (NEVER fallback or rotate)
-                        if (GeminiModelManager.isApplicationBug(e)) {
-                            Log.e(TAG, String.format("[Gemini] Application error detected (no fallback): %s (%s)",
-                                    e.getClass().getSimpleName(), e.getMessage()), e);
-                            postError(callback, classifyExceptionMessage(e));
-                            return;
+                        String rawKey;
+                        try {
+                            rawKey = keyManager.getOrDecryptKey(currentKey);
+                        } catch (Exception e) {
+                            Log.w(TAG, "Failed to decrypt key: " + currentKey.getId(), e);
+                            currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                            continue;
                         }
 
-                        // 2. Network Disconnected Check (NEVER fallback or rotate)
-                        if (GeminiModelManager.isNetworkDisconnected(e)) {
-                            Log.e(TAG, String.format("[Gemini] Network offline error detected (no fallback): %s (%s)",
-                                    root.getClass().getSimpleName(), root.getMessage()), e);
-                            postError(callback, classifyExceptionMessage(e));
-                            return;
+                        if (rawKey == null || rawKey.trim().isEmpty()) {
+                            currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                            continue;
                         }
 
-                        // 3. 429 Rate Limit / Quota Exhaustion Check -> Rotate API Key on SAME model!
-                        if (isRateLimitOrQuotaExhausted(e)) {
-                            long retryAfterMs = GeminiKeyManager.parseRetryAfterMs(e.getMessage());
-                            keyManager.markRateLimited(currentKey.getId(), retryAfterMs);
+                        Log.i(TAG, String.format(
+                                "[GeminiKeyManager] requestStart activeKeyIndex=%d availableKeyCount=%d (model=%s, historyCount=%d, tokensEst=%d, recipe=%b, op=%s, isolated=%b)",
+                                keyIndex, availableKeyCount, currentModel, historyCount, estTokens, hasRecipeContext, operationName, isolateState));
 
-                            ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
-                            if (nextKey != null) {
-                                int nextIndex = keyManager.getKeyIndex(nextKey.getId());
-                                Log.i(TAG, String.format(
-                                        "[GeminiKeyManager] retry keyIndex=%d (rotated from=%d) on model=%s",
-                                        nextIndex, keyIndex, currentModel));
+                        Client client;
+                        try {
+                            client = getOrInitClient(rawKey);
+                        } catch (Exception e) {
+                            Log.w(TAG, "Failed to initialize client for key", e);
+                            currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                            continue;
+                        }
 
-                                final String oldName = currentKey.getName();
-                                final String newName = nextKey.getName();
-                                mainHandler.post(() -> {
-                                    if (callback != null) {
-                                        callback.onKeyRotated(oldName, newName, nextIndex, availableKeyCount);
+                        if (client == null) {
+                            currentKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                            continue;
+                        }
+
+                        try {
+                            GenerateContentResponse response = callable.call(client, rawKey, currentModel);
+                            long durationMs = System.currentTimeMillis() - startTime;
+
+                            if (response != null && response.text() != null && !response.text().trim().isEmpty()) {
+                                String aiText = response.text().trim();
+                                if (!isolateState) {
+                                    keyManager.onKeySuccess(currentKey.getId());
+                                    if (modelManager != null) {
+                                        modelManager.onModelSuccess(currentModel);
                                     }
-                                });
-
-                                currentKey = nextKey;
-                                continue; // Retry with next key on current model!
+                                }
+                                Log.i(TAG, String.format(
+                                        "[Gemini] response_success: elapsedMs=%d, responseLength=%d, keyIndex=%d, model=%s",
+                                        durationMs, aiText.length(), keyIndex, currentModel));
+                                postSuccess(callback, aiText, terminalCalled);
+                                return;
                             } else {
-                                // All registered enabled keys exhausted on this model with 429
+                                Log.w(TAG, String.format("[Gemini] request_empty_response: elapsedMs=%d, keyIndex=%d, model=%s",
+                                        durationMs, keyIndex, currentModel));
+                                postError(callback, "AIの応答を処理できませんでした（空の応答）。", terminalCalled);
+                                return;
+                            }
+
+                        } catch (Exception e) {
+                            long durationMs = System.currentTimeMillis() - startTime;
+                            int code = extractStatusCode(e);
+                            Throwable root = getRootCause(e);
+
+                            // 1. Application Bug Check (NEVER fallback or rotate)
+                            if (GeminiModelManager.isApplicationBug(e)) {
+                                Log.e(TAG, String.format("[Gemini] Application error detected (no fallback): %s (%s)",
+                                        e.getClass().getSimpleName(), e.getMessage()), e);
+                                postError(callback, classifyExceptionMessage(e), terminalCalled);
+                                return;
+                            }
+
+                            // 2. Network Disconnected Check (NEVER fallback or rotate)
+                            if (GeminiModelManager.isNetworkDisconnected(e)) {
+                                Log.e(TAG, String.format("[Gemini] Network offline error detected (no fallback): %s (%s)",
+                                        root.getClass().getSimpleName(), root.getMessage()), e);
+                                postError(callback, classifyExceptionMessage(e), terminalCalled);
+                                return;
+                            }
+
+                            // 3. 429 Rate Limit / Quota Exhaustion Check -> Rotate API Key on SAME model!
+                            if (isRateLimitOrQuotaExhausted(e)) {
+                                if (!isolateState) {
+                                    long retryAfterMs = GeminiKeyManager.parseRetryAfterMs(e.getMessage());
+                                    keyManager.markRateLimited(currentKey.getId(), retryAfterMs);
+                                }
+
+                                // Check remaining deadline before key rotation
+                                if (deadlineEpochMs - System.currentTimeMillis() < MIN_ATTEMPT_REMAINING_MS) {
+                                    Log.w(TAG, "[Gemini] Deadline exceeded on 429. Terminating.");
+                                    postError(callback, "AIからの応答に時間がかかっています（タイムアウト）。通信環境を確認のうえ再送してください。", terminalCalled);
+                                    return;
+                                }
+
+                                ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                                if (nextKey != null) {
+                                    int nextIndex = keyManager.getKeyIndex(nextKey.getId());
+                                    Log.i(TAG, String.format(
+                                            "[GeminiKeyManager] retry keyIndex=%d (rotated from=%d) on model=%s",
+                                            nextIndex, keyIndex, currentModel));
+
+                                    final String oldName = currentKey.getName();
+                                    final String newName = nextKey.getName();
+                                    postCallback(() -> {
+                                        if (callback != null) {
+                                            callback.onKeyRotated(oldName, newName, nextIndex, availableKeyCount);
+                                        }
+                                    });
+
+                                    currentKey = nextKey;
+                                    continue; // Retry with next key on current model!
+                                } else {
+                                    Log.w(TAG, String.format(
+                                            "[GeminiModel] All %d available API keys exhausted with 429 for model=%s",
+                                            availableKeyCount, currentModel));
+                                    shouldFallbackToNextModel = true;
+                                    modelFailureReason = "全APIキーでレートリミット（429）発生";
+                                    break; // Break key loop to fallback to next model
+                                }
+                            }
+
+                            // 4. 404 Model Not Found
+                            if (code == 404) {
                                 Log.w(TAG, String.format(
-                                        "[GeminiModel] All %d available API keys exhausted with 429 for model=%s",
-                                        availableKeyCount, currentModel));
+                                        "[GeminiModel] Model %s not found (HTTP 404). Initiating fallback.", currentModel));
                                 shouldFallbackToNextModel = true;
-                                modelFailureReason = "全APIキーでレートリミット（429）発生";
-                                break; // Break key loop to fallback to next model
+                                modelFailureReason = "モデル未検出 (HTTP 404)";
+                                break;
+                            }
+
+                            // 5. Timeout (SocketTimeoutException / 408) OR 503 / 502 / 504 / ServerException
+                            boolean isTimeout = isTimeoutException(e);
+                            if (code == 503 || code == 502 || code == 504 || isTimeout || e instanceof ServerException) {
+                                // Check remaining deadline before rotating key
+                                if (deadlineEpochMs - System.currentTimeMillis() < MIN_ATTEMPT_REMAINING_MS) {
+                                    Log.w(TAG, "[Gemini] Deadline exceeded on timeout/server error. Terminating.");
+                                    postError(callback, "AIからの応答に時間がかかっています（タイムアウト）。通信環境を確認のうえ再送してください。", terminalCalled);
+                                    return;
+                                }
+
+                                ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                                if (nextKey != null) {
+                                    int nextIndex = keyManager.getKeyIndex(nextKey.getId());
+                                    Log.i(TAG, String.format("[GeminiKeyManager] retry keyIndex=%d on %s for model=%s",
+                                            nextIndex, (isTimeout ? "timeout" : "server error"), currentModel));
+
+                                    final String oldName = currentKey.getName();
+                                    final String newName = nextKey.getName();
+                                    postCallback(() -> {
+                                        if (callback != null) {
+                                            callback.onKeyRotated(oldName, newName, nextIndex, availableKeyCount);
+                                        }
+                                    });
+
+                                    currentKey = nextKey;
+                                    continue;
+                                } else {
+                                    shouldFallbackToNextModel = true;
+                                    modelFailureReason = isTimeout ? "モデル応答タイムアウト" : ("サーバー混雑またはタイムアウト (HTTP " + code + ")");
+                                    break;
+                                }
+                            }
+
+                            // 6. 401 / 403 Auth Error -> Key Rotation first
+                            if (code == 401 || code == 403) {
+                                ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
+                                if (nextKey != null) {
+                                    currentKey = nextKey;
+                                    continue;
+                                } else {
+                                    postError(callback, classifyExceptionMessage(e), terminalCalled);
+                                    return;
+                                }
+                            }
+
+                            // 7. General Model Fallback Check
+                            if (GeminiModelManager.isModelFallbackEligible(e)) {
+                                shouldFallbackToNextModel = true;
+                                modelFailureReason = e.getMessage();
+                                break;
+                            } else {
+                                postError(callback, classifyExceptionMessage(e), terminalCalled);
+                                return;
                             }
                         }
+                    }
 
-                        // 4. 404 Model Not Found
-                        if (code == 404) {
-                            Log.w(TAG, String.format(
-                                    "[GeminiModel] Model %s not found (HTTP 404). Initiating fallback.", currentModel));
-                            shouldFallbackToNextModel = true;
-                            modelFailureReason = "モデル未検出 (HTTP 404)";
-                            break;
+                    if (shouldFallbackToNextModel) {
+                        if (!isolateState && modelManager != null) {
+                            modelManager.markModelUnavailable(currentModel, modelFailureReason);
                         }
 
-                        // 5. 503 / 502 / 504 / 408 / ServerException / Timeout (already tried transient retry in executeWithRetry)
-                        boolean isTimeout = (root instanceof SocketTimeoutException)
-                                || (root instanceof InterruptedIOException && root.getMessage() != null && root.getMessage().toLowerCase().contains("timeout"))
-                                || (e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout"))
-                                || code == 408;
+                        // Check remaining deadline before falling back to next model!
+                        if (deadlineEpochMs - System.currentTimeMillis() < MIN_ATTEMPT_REMAINING_MS) {
+                            Log.w(TAG, "[Gemini] Deadline exceeded before model fallback. Terminating.");
+                            postError(callback, "AIからの応答に時間がかかっています（タイムアウト）。通信環境を確認のうえ再送してください。", terminalCalled);
+                            return;
+                        }
 
-                        if (code == 503 || code == 502 || code == 504 || isTimeout || e instanceof ServerException) {
-                            ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
-                            if (nextKey != null) {
-                                int nextIndex = keyManager.getKeyIndex(nextKey.getId());
-                                Log.i(TAG, String.format("[GeminiKeyManager] retry keyIndex=%d on server error for model=%s",
-                                        nextIndex, currentModel));
-                                currentKey = nextKey;
-                                continue;
-                            } else {
-                                shouldFallbackToNextModel = true;
-                                modelFailureReason = "サーバー混雑またはタイムアウト (HTTP " + code + ")";
+                        String nextModel = null;
+                        for (String m : candidateModels) {
+                            if (!triedModels.contains(m)) {
+                                nextModel = m;
                                 break;
                             }
                         }
 
-                        // 6. 401 / 403 Auth Error -> Key Rotation first
-                        if (code == 401 || code == 403) {
-                            ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
-                            if (nextKey != null) {
-                                currentKey = nextKey;
-                                continue;
-                            } else {
-                                postError(callback, classifyExceptionMessage(e));
-                                return;
-                            }
-                        }
-
-                        // 7. General Model Fallback Check
-                        if (GeminiModelManager.isModelFallbackEligible(e)) {
-                            shouldFallbackToNextModel = true;
-                            modelFailureReason = e.getMessage();
-                            break;
+                        if (nextModel != null) {
+                            Log.i(TAG, String.format("[GeminiModel] fallback from=%s to=%s (reason=%s)",
+                                    currentModel, nextModel, modelFailureReason));
+                            final String fromM = currentModel;
+                            final String toM = nextModel;
+                            final String r = modelFailureReason;
+                            postCallback(() -> {
+                                if (callback != null) {
+                                    callback.onModelFallback(fromM, toM, r);
+                                }
+                            });
+                            continue; // Proceed to next model in outer loop!
                         } else {
-                            postError(callback, classifyExceptionMessage(e));
+                            Log.e(TAG, "[GeminiModel] All candidate models and API keys exhausted!");
+                            postError(callback, "すべてのGeminiモデルおよびAPIキーで利用制限・エラーが発生しました。しばらく待ってから再度お試しいただくか、新しいAPIキーを追加してください。", terminalCalled);
                             return;
                         }
                     }
                 }
 
-                if (shouldFallbackToNextModel) {
-                    if (modelManager != null) {
-                        modelManager.markModelUnavailable(currentModel, modelFailureReason);
-                    }
+                postError(callback, "利用可能なGeminiモデルまたは有効なAPIキーがありません。設定を確認してください。", terminalCalled);
 
-                    String nextModel = null;
-                    for (String m : candidateModels) {
-                        if (!triedModels.contains(m)) {
-                            nextModel = m;
-                            break;
-                        }
-                    }
-
-                    if (nextModel != null) {
-                        Log.i(TAG, String.format("[GeminiModel] fallback from=%s to=%s (reason=%s)",
-                                currentModel, nextModel, modelFailureReason));
-                        final String fromM = currentModel;
-                        final String toM = nextModel;
-                        final String r = modelFailureReason;
-                        mainHandler.post(() -> {
-                            if (callback != null) {
-                                callback.onModelFallback(fromM, toM, r);
-                            }
-                        });
-                        continue; // Proceed to next model in outer loop!
-                    } else {
-                        Log.e(TAG, "[GeminiModel] All candidate models and API keys exhausted!");
-                        postError(callback, "すべてのGeminiモデルおよびAPIキーで利用制限・エラーが発生しました。しばらく待ってから再度お試しいただくか、新しいAPIキーを追加してください。");
-                        return;
-                    }
-                }
+            } catch (Exception e) {
+                Log.e(TAG, "[Gemini] Top-level uncaught exception in request pipeline (" + operationName + "): " + e.getMessage(), e);
+                postError(callback, classifyExceptionMessage(e), terminalCalled);
             }
-
-            postError(callback, "利用可能なGeminiモデルまたは有効なAPIキーがありません。設定を確認してください。");
         });
     }
 
@@ -646,15 +855,30 @@ public class GeminiClient {
     }
 
     /**
-     * Executes generateContent with exponential backoff for transient server errors (HTTP 503 / 502 / 504 / timeout).
+     * Executes generateContent with exponential backoff for transient server errors (HTTP 503 / 502 / 504).
+     * Timeouts (SocketTimeoutException / 408) are NOT retried on the same key per Phase 1-C.
      */
-    private GenerateContentResponse executeWithRetry(Client client,
+    public GenerateContentResponse executeWithRetry(Client client,
                                                      String model,
                                                      List<Content> contents,
                                                      GenerateContentConfig config,
                                                      GeminiCallback callback) throws Exception {
+        return executeWithRetry(client, model, contents, config, callback, System.currentTimeMillis() + REQUEST_GLOBAL_DEADLINE_MS);
+    }
+
+    public GenerateContentResponse executeWithRetry(Client client,
+                                                     String model,
+                                                     List<Content> contents,
+                                                     GenerateContentConfig config,
+                                                     GeminiCallback callback,
+                                                     long deadlineEpochMs) throws Exception {
 
         for (int attempt = 1; attempt <= MAX_TRANSIENT_RETRIES + 1; attempt++) {
+            long remainingMs = deadlineEpochMs - System.currentTimeMillis();
+            if (remainingMs < MIN_ATTEMPT_REMAINING_MS) {
+                throw new SocketTimeoutException("Request deadline exceeded (remaining budget: " + remainingMs + "ms)");
+            }
+
             long attemptStart = System.currentTimeMillis();
             try {
                 return client.models.generateContent(model, contents, config);
@@ -663,18 +887,23 @@ public class GeminiClient {
                 int code = extractStatusCode(e);
                 Throwable root = getRootCause(e);
 
-                boolean isTimeout = (root instanceof SocketTimeoutException)
-                        || (root instanceof InterruptedIOException && root.getMessage() != null && root.getMessage().toLowerCase().contains("timeout"))
-                        || (e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout"))
-                        || code == 408;
-
+                boolean isTimeout = isTimeoutException(e);
                 boolean isTransientServer = (code == 503 || code == 502 || code == 504
                         || e instanceof ServerException || root instanceof ConnectException);
 
-                if ((isTransientServer || isTimeout) && attempt <= MAX_TRANSIENT_RETRIES) {
+                // Phase 1-C: DO NOT retry long read timeout / SocketTimeout on same key!
+                // Only 503 / transient server errors retain bounded retry on the same key.
+                if (isTransientServer && !isTimeout && attempt <= MAX_TRANSIENT_RETRIES) {
                     long backoff = (long) (INITIAL_RETRY_DELAY_MS * Math.pow(2, attempt - 1));
                     long jitter = (long) (Math.random() * 500);
                     long delayMs = backoff + jitter;
+
+                    long currentRemaining = deadlineEpochMs - System.currentTimeMillis();
+                    if (currentRemaining < delayMs + MIN_ATTEMPT_REMAINING_MS) {
+                        Log.w(TAG, String.format("[Gemini] Insufficient remaining deadline (%dms) for retry backoff (%dms). Skipping retry.",
+                                currentRemaining, delayMs));
+                        throw e;
+                    }
 
                     Log.w(TAG, String.format("[Gemini] Transient error (%s / code=%d) after %dms. Retrying in %dms (Attempt %d/%d)",
                             root.getClass().getSimpleName(), code, duration, delayMs, attempt, MAX_TRANSIENT_RETRIES));
@@ -682,14 +911,19 @@ public class GeminiClient {
                     final int currentAttempt = attempt;
                     final long currentDelayMs = delayMs;
                     if (callback != null) {
-                        mainHandler.post(() -> callback.onRetry(currentAttempt, MAX_TRANSIENT_RETRIES, currentDelayMs));
+                        postCallback(() -> callback.onRetry(currentAttempt, MAX_TRANSIENT_RETRIES, currentDelayMs));
                     }
 
-                    Thread.sleep(delayMs);
+                    try {
+                        Thread.sleep(delayMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new InterruptedIOException("Retry sleep interrupted");
+                    }
                     continue;
                 }
 
-                // If non-transient or retries exhausted, rethrow out to rotation pipeline
+                // If timeout, non-transient, or retries exhausted, rethrow out to rotation pipeline immediately
                 throw e;
             }
         }
@@ -698,6 +932,7 @@ public class GeminiClient {
 
     /**
      * Compression request with automatic key rotation on 429.
+     * State is isolated (isolateState=true) so compression failures never pollute foreground chat state.
      */
     public void compressConversation(ConversationMemory existingMemory,
                                      String historyToCompressText,
@@ -739,12 +974,18 @@ public class GeminiClient {
                 .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
                 .build();
 
+        long startTime = System.currentTimeMillis();
+        long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
+
         executeWithModelFallbackAndKeyRotation(
                 "compression",
-                (client, rawKey, model) -> client.models.generateContent(
+                (client, rawKey, model) -> executeWithRetry(
+                        client,
                         model,
                         Collections.singletonList(promptContent),
-                        config
+                        config,
+                        null,
+                        deadlineEpochMs
                 ),
                 new GeminiCallback() {
                     @Override
@@ -764,10 +1005,11 @@ public class GeminiClient {
                         }
                     }
                 },
-                System.currentTimeMillis(),
+                startTime,
                 (int) (historyToCompressText.length() * 0.75),
                 false,
-                1
+                1,
+                true // isolateState = true (background compression isolated!)
         );
     }
 
@@ -1031,15 +1273,47 @@ public class GeminiClient {
         return list;
     }
 
-    private void postSuccess(GeminiCallback callback, String text) {
+    public static boolean isTimeoutException(Throwable e) {
+        if (e == null) return false;
+        Throwable root = getRootCause(e);
+        if (root instanceof SocketTimeoutException) return true;
+        if (root instanceof InterruptedIOException && root.getMessage() != null && root.getMessage().toLowerCase().contains("timeout")) return true;
+        if (e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout")) return true;
+        int code = extractStatusCode(e);
+        return code == 408;
+    }
+
+    public static boolean isTransientServerError(Throwable e) {
+        if (e == null) return false;
+        int code = extractStatusCode(e);
+        Throwable root = getRootCause(e);
+        return (code == 503 || code == 502 || code == 504
+                || e instanceof ServerException || root instanceof ConnectException);
+    }
+
+    public void postSuccess(GeminiCallback callback, String text) {
+        postSuccess(callback, text, null);
+    }
+
+    public void postSuccess(GeminiCallback callback, String text, AtomicBoolean terminalCalled) {
+        if (terminalCalled != null && !terminalCalled.compareAndSet(false, true)) {
+            return;
+        }
         if (callback != null) {
-            mainHandler.post(() -> callback.onSuccess(text));
+            postCallback(() -> callback.onSuccess(text));
         }
     }
 
-    private void postError(GeminiCallback callback, String errorMsg) {
+    public void postError(GeminiCallback callback, String errorMsg) {
+        postError(callback, errorMsg, null);
+    }
+
+    public void postError(GeminiCallback callback, String errorMsg, AtomicBoolean terminalCalled) {
+        if (terminalCalled != null && !terminalCalled.compareAndSet(false, true)) {
+            return;
+        }
         if (callback != null) {
-            mainHandler.post(() -> callback.onError(errorMsg));
+            postCallback(() -> callback.onError(errorMsg));
         }
     }
 }
