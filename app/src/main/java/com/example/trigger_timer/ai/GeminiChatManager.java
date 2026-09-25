@@ -398,6 +398,16 @@ public class GeminiChatManager {
         return new ArrayList<>(messageHistory);
     }
 
+    public synchronized void addMessageForTesting(ChatMessage msg) {
+        if (msg != null) {
+            messageHistory.add(msg);
+        }
+    }
+
+    public synchronized void clearHistoryForTesting() {
+        messageHistory.clear();
+    }
+
     public boolean isLoading() {
         return isLoading;
     }
@@ -657,12 +667,20 @@ public class GeminiChatManager {
                     targetRecipe = null;
                 }
 
-                // ─── Build AI Context (0ms, no API call) ───
+                // ─── Build AI Context (Single Source of Truth) ───
 
-                // 1. Select recent conversation messages (token-budgeted)
-                List<ChatMessage> recentMessages = (contextManager != null)
-                        ? contextManager.buildRecentConversation(pastHistory)
-                        : new ArrayList<>(pastHistory);
+                // 1. Resolve nutrition scope and context
+                String nutritionContextText = null;
+                NutritionScope activeNutritionScope;
+                synchronized (GeminiChatManager.this) {
+                    activeNutritionScope = GeminiChatManager.this.nutritionScope;
+                }
+                if (activeNutritionScope != NutritionScope.NONE && nutritionCompressor != null) {
+                    String targetDate = getEffectiveNutritionDate();
+                    if (targetDate != null) {
+                        nutritionContextText = nutritionCompressor.buildCompactNutritionContext(targetDate);
+                    }
+                }
 
                 // 2. Check intent: revision vs recipe creation vs meal log vs general chat
                 boolean isRecipeRequest = false;
@@ -706,26 +724,27 @@ public class GeminiChatManager {
                                 todayTime
                         );
                     } else {
-                        String nutritionContextText = null;
-                        NutritionScope activeNutritionScope;
-                        synchronized (GeminiChatManager.this) {
-                            activeNutritionScope = GeminiChatManager.this.nutritionScope;
-                        }
-                        if (activeNutritionScope != NutritionScope.NONE && nutritionCompressor != null) {
-                            String targetDate = getEffectiveNutritionDate();
-                            if (targetDate != null) {
-                                nutritionContextText = nutritionCompressor.buildCompactNutritionContext(targetDate);
-                            }
-                        }
                         systemInstruction = GeminiPromptBuilder.buildSystemInstruction(activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
                     }
                 }
 
-                // 3. Log context metrics
-                if (contextManager != null) {
-                    contextManager.logContextMetrics(
-                            pastHistory, systemInstruction, recentMessages, cleanText, false);
-                }
+                // 3. Assemble and budget finalized context (Single Source of Truth)
+                ConversationContextManager effectiveContextManager = (contextManager != null)
+                        ? contextManager
+                        : new ConversationContextManager();
+
+                FinalizedAiContext finalizedContext = effectiveContextManager.buildFinalizedContext(
+                        systemInstruction,
+                        pastHistory,
+                        cleanText,
+                        activeScope,
+                        targetRecipe,
+                        activeNutritionScope,
+                        nutritionContextText,
+                        memory
+                );
+
+                effectiveContextManager.logContextMetrics(pastHistory, finalizedContext, false);
 
                 // ─── Send Chat / Recipe / Meal API (with auto-rotation on 429) ───
                 GeminiClient.GeminiCallback apiCallback = new GeminiClient.GeminiCallback() {
@@ -841,23 +860,17 @@ public class GeminiChatManager {
 
                 if (isRecipeRequest) {
                     geminiClient.generateRecipeContent(
-                            systemInstruction,
-                            recentMessages,
-                            cleanText,
+                            finalizedContext,
                             apiCallback
                     );
                 } else if (isMealLog) {
                     geminiClient.generateMealAnalysisContent(
-                            systemInstruction,
-                            recentMessages,
-                            cleanText,
+                            finalizedContext,
                             apiCallback
                     );
                 } else {
                     geminiClient.generateChatContent(
-                            systemInstruction,
-                            recentMessages,
-                            cleanText,
+                            finalizedContext,
                             apiCallback
                     );
                 }

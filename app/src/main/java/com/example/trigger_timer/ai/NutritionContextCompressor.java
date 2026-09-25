@@ -94,37 +94,54 @@ public class NutritionContextCompressor {
         StringBuilder sb = new StringBuilder();
         sb.append("【").append(targetDate).append(" 食事記録 (アプリ登録・AI推定値)】\n");
 
-        for (MealRecord r : records) {
-            sb.append("・").append(r.getMealType().getDisplayName()).append("「").append(r.getName()).append("」");
+        int tokenBudget = MAX_NUTRITION_TOKENS - 200;
+        int omittedCount = 0;
+
+        for (int i = 0; i < records.size(); i++) {
+            MealRecord r = records.get(i);
+            StringBuilder entrySb = new StringBuilder();
+            entrySb.append("・").append(r.getMealType().getDisplayName()).append("「").append(r.getName()).append("」");
 
             if (r.getCalories() != null) {
-                sb.append(" (約").append(Math.round(r.getCalories())).append("kcal");
+                entrySb.append(" (約").append(Math.round(r.getCalories())).append("kcal");
                 if (r.getProtein() != null || r.getFat() != null || r.getCarbohydrates() != null) {
-                    sb.append(", P:").append(r.getProtein() != null ? String.format(Locale.getDefault(), "%.1fg", r.getProtein()) : "-");
-                    sb.append(" F:").append(r.getFat() != null ? String.format(Locale.getDefault(), "%.1fg", r.getFat()) : "-");
-                    sb.append(" C:").append(r.getCarbohydrates() != null ? String.format(Locale.getDefault(), "%.1fg", r.getCarbohydrates()) : "-");
+                    entrySb.append(", P:").append(r.getProtein() != null ? String.format(Locale.getDefault(), "%.1fg", r.getProtein()) : "-");
+                    entrySb.append(" F:").append(r.getFat() != null ? String.format(Locale.getDefault(), "%.1fg", r.getFat()) : "-");
+                    entrySb.append(" C:").append(r.getCarbohydrates() != null ? String.format(Locale.getDefault(), "%.1fg", r.getCarbohydrates()) : "-");
                 }
-                sb.append(")");
+                entrySb.append(")");
             } else {
-                sb.append(" (カロリー未計算)");
+                entrySb.append(" (カロリー未計算)");
             }
 
             // Food items breakdown
             List<FoodItem> items = r.getFoodItems();
             if (!items.isEmpty()) {
-                sb.append("\n  食品: ");
-                for (int i = 0; i < items.size(); i++) {
-                    FoodItem item = items.get(i);
-                    sb.append(item.getName());
+                entrySb.append("\n  食品: ");
+                for (int j = 0; j < items.size(); j++) {
+                    FoodItem item = items.get(j);
+                    entrySb.append(item.getName());
                     if (item.getPortion() != null && !item.getPortion().isEmpty()) {
-                        sb.append(" (").append(item.getPortion()).append(")");
+                        entrySb.append(" (").append(item.getPortion()).append(")");
                     }
-                    if (i < items.size() - 1) sb.append(", ");
+                    if (j < items.size() - 1) entrySb.append(", ");
                 }
             } else if (r.getNote() != null && !r.getNote().isEmpty()) {
-                sb.append("\n  内容: ").append(r.getNote());
+                entrySb.append("\n  内容: ").append(r.getNote());
             }
-            sb.append("\n");
+            entrySb.append("\n");
+
+            int entryTokens = ConversationContextManager.estimateTokensForText(entrySb.toString());
+            if (ConversationContextManager.estimateTokensForText(sb.toString()) + entryTokens > tokenBudget) {
+                omittedCount = records.size() - i;
+                break;
+            }
+
+            sb.append(entrySb);
+        }
+
+        if (omittedCount > 0) {
+            sb.append("・(他 ").append(omittedCount).append(" 件の食事記録あり)\n");
         }
 
         // Daily Totals

@@ -95,6 +95,7 @@ public class GeminiClient {
 
     private GeminiKeyManager keyManager;
     private GeminiModelManager modelManager = GeminiModelManager.getInstance();
+    private final ThreadLocal<FinalizedAiContext> activeFinalizedContext = new ThreadLocal<>();
 
     public interface GeminiCallback {
         void onSuccess(String responseText);
@@ -307,6 +308,21 @@ public class GeminiClient {
     }
 
     /**
+     * Sends a finalized context chat request to Gemini with automatic key rotation and model fallback.
+     */
+    public void generateChatContent(FinalizedAiContext context, GeminiCallback callback) {
+        if (context == null) {
+            throw new IllegalArgumentException("FinalizedAiContext cannot be null");
+        }
+        activeFinalizedContext.set(context);
+        try {
+            generateChatContent(context.getSystemInstruction(), context.getBudgetedMessages(), context.getUserMessage(), callback);
+        } finally {
+            activeFinalizedContext.remove();
+        }
+    }
+
+    /**
      * Sends a conversational chat request to Gemini with automatic key rotation and model fallback.
      */
     public void generateChatContent(String systemInstruction,
@@ -314,20 +330,32 @@ public class GeminiClient {
                                     String newUserMessage,
                                     GeminiCallback callback) {
 
-        List<Content> contents = buildContentList(conversationHistory, newUserMessage);
+        FinalizedAiContext finalizedContext = activeFinalizedContext.get();
+        List<Content> contents;
+        int estTokens;
+        String effectiveInstruction;
+
+        if (finalizedContext != null) {
+            contents = finalizedContext.getContents();
+            estTokens = finalizedContext.getEstimatedTokens();
+            effectiveInstruction = finalizedContext.getSystemInstruction();
+        } else {
+            contents = buildContentList(conversationHistory, newUserMessage);
+            effectiveInstruction = systemInstruction;
+            estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
+        }
 
         GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
                 .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
 
-        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+        if (effectiveInstruction != null && !effectiveInstruction.trim().isEmpty()) {
             configBuilder.systemInstruction(
-                    Content.fromParts(Part.fromText(systemInstruction.trim()))
+                    Content.fromParts(Part.fromText(effectiveInstruction.trim()))
             );
         }
 
         GenerateContentConfig config = configBuilder.build();
-        int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
-        boolean hasRecipe = (systemInstruction != null && systemInstruction.contains("参照中のトレーニングレシピ"));
+        boolean hasRecipe = (effectiveInstruction != null && effectiveInstruction.contains("参照中のトレーニングレシピ"));
 
         long startTime = System.currentTimeMillis();
         long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
@@ -356,6 +384,21 @@ public class GeminiClient {
     }
 
     /**
+     * Sends a finalized context recipe generation request with Structured Output JSON.
+     */
+    public void generateRecipeContent(FinalizedAiContext context, GeminiCallback callback) {
+        if (context == null) {
+            throw new IllegalArgumentException("FinalizedAiContext cannot be null");
+        }
+        activeFinalizedContext.set(context);
+        try {
+            generateRecipeContent(context.getSystemInstruction(), context.getBudgetedMessages(), context.getUserMessage(), callback);
+        } finally {
+            activeFinalizedContext.remove();
+        }
+    }
+
+    /**
      * Sends a recipe generation request with Structured Output JSON, automatic key rotation and model fallback.
      */
     public void generateRecipeContent(String systemInstruction,
@@ -363,20 +406,32 @@ public class GeminiClient {
                                       String newUserMessage,
                                       GeminiCallback callback) {
 
-        List<Content> contents = buildContentList(conversationHistory, newUserMessage);
+        FinalizedAiContext finalizedContext = activeFinalizedContext.get();
+        List<Content> contents;
+        int estTokens;
+        String effectiveInstruction;
+
+        if (finalizedContext != null) {
+            contents = finalizedContext.getContents();
+            estTokens = finalizedContext.getEstimatedTokens();
+            effectiveInstruction = finalizedContext.getSystemInstruction();
+        } else {
+            contents = buildContentList(conversationHistory, newUserMessage);
+            effectiveInstruction = systemInstruction;
+            estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
+        }
 
         GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
                 .responseMimeType("application/json")
                 .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
 
-        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+        if (effectiveInstruction != null && !effectiveInstruction.trim().isEmpty()) {
             configBuilder.systemInstruction(
-                    Content.fromParts(Part.fromText(systemInstruction.trim()))
+                    Content.fromParts(Part.fromText(effectiveInstruction.trim()))
             );
         }
 
         GenerateContentConfig config = configBuilder.build();
-        int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
 
         long startTime = System.currentTimeMillis();
         long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
@@ -405,6 +460,21 @@ public class GeminiClient {
     }
 
     /**
+     * Sends a finalized context natural language meal analysis request.
+     */
+    public void generateMealAnalysisContent(FinalizedAiContext context, GeminiCallback callback) {
+        if (context == null) {
+            throw new IllegalArgumentException("FinalizedAiContext cannot be null");
+        }
+        activeFinalizedContext.set(context);
+        try {
+            generateMealAnalysisContent(context.getSystemInstruction(), context.getBudgetedMessages(), context.getUserMessage(), callback);
+        } finally {
+            activeFinalizedContext.remove();
+        }
+    }
+
+    /**
      * Sends a natural language meal analysis request with Structured Output JSON,
      * automatic key rotation and model fallback.
      */
@@ -413,20 +483,32 @@ public class GeminiClient {
                                             String newUserMessage,
                                             GeminiCallback callback) {
 
-        List<Content> contents = buildContentList(conversationHistory, newUserMessage);
+        FinalizedAiContext finalizedContext = activeFinalizedContext.get();
+        List<Content> contents;
+        int estTokens;
+        String effectiveInstruction;
+
+        if (finalizedContext != null) {
+            contents = finalizedContext.getContents();
+            estTokens = finalizedContext.getEstimatedTokens();
+            effectiveInstruction = finalizedContext.getSystemInstruction();
+        } else {
+            contents = buildContentList(conversationHistory, newUserMessage);
+            effectiveInstruction = systemInstruction;
+            estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
+        }
 
         GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
                 .responseMimeType("application/json")
                 .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
 
-        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+        if (effectiveInstruction != null && !effectiveInstruction.trim().isEmpty()) {
             configBuilder.systemInstruction(
-                    Content.fromParts(Part.fromText(systemInstruction.trim()))
+                    Content.fromParts(Part.fromText(effectiveInstruction.trim()))
             );
         }
 
         GenerateContentConfig config = configBuilder.build();
-        int estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
 
         long startTime = System.currentTimeMillis();
         long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
@@ -1087,13 +1169,21 @@ public class GeminiClient {
     private static List<Content> buildContentList(List<ChatMessage> history, String newUserMessage) {
         List<Content> contents = new ArrayList<>();
 
-        if (history != null) {
-            String lastRole = null;
-            for (ChatMessage msg : history) {
-                if (msg == null || msg.isError()) continue;
+        if (history != null && !history.isEmpty()) {
+            int historyEndIndex = history.size() - 1;
+            ChatMessage lastMsg = history.get(historyEndIndex);
+            if (lastMsg != null && lastMsg.getSender() == ChatMessage.Sender.USER
+                    && newUserMessage != null && newUserMessage.trim().equals(ConversationContextManager.extractCleanContextText(lastMsg).trim())) {
+                historyEndIndex--;
+            }
 
-                String text = msg.getText();
-                if (text == null || text.trim().isEmpty()) continue;
+            String lastRole = null;
+            for (int i = 0; i <= historyEndIndex; i++) {
+                ChatMessage msg = history.get(i);
+                if (msg == null || msg.isError() || msg.getSender() == ChatMessage.Sender.SYSTEM) continue;
+
+                String text = ConversationContextManager.extractCleanContextText(msg);
+                if (text.isEmpty()) continue;
 
                 String role = (msg.getSender() == ChatMessage.Sender.USER) ? "user" : "model";
 
@@ -1104,12 +1194,12 @@ public class GeminiClient {
                 if (role.equals(lastRole)) {
                     Content prev = contents.get(contents.size() - 1);
                     List<Part> combinedParts = new ArrayList<>(prev.parts().orElse(Collections.emptyList()));
-                    combinedParts.add(Part.fromText("\n" + text.trim()));
+                    combinedParts.add(Part.fromText("\n" + text));
                     contents.set(contents.size() - 1, Content.builder().role(role).parts(combinedParts).build());
                 } else {
                     contents.add(Content.builder()
                             .role(role)
-                            .parts(Collections.singletonList(Part.fromText(text.trim())))
+                            .parts(Collections.singletonList(Part.fromText(text)))
                             .build());
                     lastRole = role;
                 }
@@ -1117,15 +1207,16 @@ public class GeminiClient {
         }
 
         if (newUserMessage != null && !newUserMessage.trim().isEmpty()) {
+            String cleanUser = newUserMessage.trim();
             if (!contents.isEmpty() && "user".equals(contents.get(contents.size() - 1).role().orElse(""))) {
                 Content prev = contents.get(contents.size() - 1);
                 List<Part> combinedParts = new ArrayList<>(prev.parts().orElse(Collections.emptyList()));
-                combinedParts.add(Part.fromText("\n" + newUserMessage.trim()));
+                combinedParts.add(Part.fromText("\n" + cleanUser));
                 contents.set(contents.size() - 1, Content.builder().role("user").parts(combinedParts).build());
             } else {
                 contents.add(Content.builder()
                         .role("user")
-                        .parts(Collections.singletonList(Part.fromText(newUserMessage.trim())))
+                        .parts(Collections.singletonList(Part.fromText(cleanUser)))
                         .build());
             }
         }

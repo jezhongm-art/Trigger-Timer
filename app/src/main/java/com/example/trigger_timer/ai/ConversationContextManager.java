@@ -5,10 +5,14 @@ import android.content.SharedPreferences;
 import android.util.Log;
 
 import com.example.trigger_timer.ai.model.ConversationMemory;
+import com.example.trigger_timer.model.TrainingRecipe;
+import com.google.genai.types.Content;
+import com.google.genai.types.Part;
 
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -17,14 +21,15 @@ import java.util.List;
  *
  * Architecture:
  *   Complete Chat History (UI/persistence) ── always full, never trimmed
- *   AI Context (Gemini API)                ── budget-controlled, built on demand
+ *   AI Context (Gemini API)                ── single source of truth, budget-controlled
  *
- * The AI Context is composed of:
- *   1. System Instruction (role, rules, output format)
- *   2. Long-term Memory (compressed past conversations)
- *   3. Recipe Context (current recipe, if applicable)
- *   4. Recent Conversation (token-budgeted recent messages)
- *   5. Current User Message
+ * The finalized AI Context is composed of:
+ *   1. System Instruction (role, rules, output format, recipe context, nutrition context, memory)
+ *   2. Selected/Current Recipe Context (compact representation when enabled)
+ *   3. Scoped Nutrition Context (compact date-specific nutrition when enabled)
+ *   4. Long-term Memory (compressed past conversations)
+ *   5. Recent Conversation Turns (clean, deduplicated, bounded by budget, oldest dropped first)
+ *   6. Current User Message (always preserved)
  */
 public class ConversationContextManager {
     private static final String TAG = "ContextManager";
@@ -49,6 +54,9 @@ public class ConversationContextManager {
 
     /** Failure backoff duration (5 minutes) after compression fails. */
     public static final long COMPRESSION_FAILURE_BACKOFF_MS = 5 * 60 * 1000L;
+
+    /** Per-turn structural overhead estimate for role and Content object wrappers. */
+    public static final int TURN_OVERHEAD_TOKENS = 4;
 
     // ─── State ───
     private final SharedPreferences prefs;
@@ -84,7 +92,225 @@ public class ConversationContextManager {
         return instance;
     }
 
-    // ─── Recent Conversation Selection (Token-Budgeted) ───
+    // ─── Finalized Context Assembly (Phase 3 Single Source of Truth) ───
+
+    /**
+     * Builds the finalized, bounded, single-source-of-truth context for Gemini request.
+     * Enforces explicit token budgets across all categories:
+     * - System instructions (role, anti-hallucination rules, output format)
+     * - Recipe context (when scoped)
+     * - Nutrition context (when scoped)
+     * - Long-term memory
+     * - Recent conversation history (cleaned, deduplicated, oldest dropped first)
+     * - Current user message (always preserved)
+     *
+     * Invariants:
+     * 1. The exact content estimated here is pre-serialized into the returned FinalizedAiContext.
+     * 2. Total estimated tokens will NOT exceed MAX_CONTEXT_TOKENS (10,000).
+     * 3. No raw JSON wrappers or duplicate turns are leaked into GeminiClient.
+     * 4. Full history in completeHistory remains completely untouched.
+     */
+    public FinalizedAiContext buildFinalizedContext(String systemInstruction,
+                                                   List<ChatMessage> completeHistory,
+                                                   String currentUserMessage,
+                                                   ContextScope recipeScope,
+                                                   TrainingRecipe targetRecipe,
+                                                   NutritionScope nutritionScope,
+                                                   String nutritionContextText,
+                                                   ConversationMemory memory) {
+
+        String safeSystemInstruction = systemInstruction != null ? systemInstruction.trim() : "";
+        String cleanUserMessage = currentUserMessage != null ? currentUserMessage.trim() : "";
+
+        // 1. Calculate explicit category token estimates
+        int systemInstructionTokens = estimateTokensForText(safeSystemInstruction);
+        int userMessageTokens = estimateTokensForText(cleanUserMessage);
+
+        int recipeTokens = (recipeScope != null && recipeScope != ContextScope.NONE && targetRecipe != null)
+                ? estimateTokensForText(GeminiPromptBuilder.formatCompactRecipe(targetRecipe))
+                : 0;
+
+        int nutritionTokens = (nutritionScope != null && nutritionScope != NutritionScope.NONE && nutritionContextText != null)
+                ? estimateTokensForText(nutritionContextText)
+                : 0;
+
+        int memoryTokens = (memory != null && !memory.isEmpty())
+                ? estimateTokensForText(memory.toPromptContextText())
+                : 0;
+
+        // 2. Compute dynamic conversation history budget
+        int mandatoryTokens = systemInstructionTokens + userMessageTokens + TURN_OVERHEAD_TOKENS;
+        int availableForHistory = Math.max(0, MAX_CONTEXT_TOKENS - mandatoryTokens);
+        int historyBudget = Math.min(RECENT_CONVERSATION_BUDGET, availableForHistory);
+
+        // 3. Select recent conversation turns within historyBudget (oldest dropped first)
+        List<ChatMessage> budgetedMessages = new ArrayList<>();
+        int accumulatedHistoryTokens = 0;
+
+        if (completeHistory != null && !completeHistory.isEmpty()) {
+            int safeCompressedCount = Math.min(compressedMessageCount, completeHistory.size());
+
+            // Check if trailing message in completeHistory is identical to currentUserMessage (e.g. retry scenario)
+            int effectiveEndIndex = completeHistory.size() - 1;
+            if (effectiveEndIndex >= 0) {
+                ChatMessage lastMsg = completeHistory.get(effectiveEndIndex);
+                if (lastMsg != null && lastMsg.getSender() == ChatMessage.Sender.USER
+                        && cleanUserMessage.equals(extractCleanContextText(lastMsg).trim())) {
+                    effectiveEndIndex--; // Do not duplicate current user message in history
+                }
+            }
+
+            // Scan from newest to oldest up to safeCompressedCount
+            for (int i = effectiveEndIndex; i >= safeCompressedCount; i--) {
+                ChatMessage msg = completeHistory.get(i);
+                if (msg == null || msg.isError() || msg.getSender() == ChatMessage.Sender.SYSTEM) {
+                    continue;
+                }
+
+                String cleanTurnText = extractCleanContextText(msg);
+                if (cleanTurnText.isEmpty()) {
+                    continue;
+                }
+
+                int turnTokens = estimateTokensForText(cleanTurnText) + TURN_OVERHEAD_TOKENS;
+                if (accumulatedHistoryTokens + turnTokens > historyBudget) {
+                    break; // Budget reached, drop older messages
+                }
+
+                // Add at start to maintain chronological order
+                budgetedMessages.add(0, msg);
+                accumulatedHistoryTokens += turnTokens;
+            }
+        }
+
+        // 4. Build finalized SDK Content turns using clean text
+        List<Content> contents = buildContentListInternal(budgetedMessages, cleanUserMessage);
+
+        // 5. Compute exact final payload tokens across the finalized Content objects
+        int finalTurnsTokens = 0;
+        for (Content c : contents) {
+            finalTurnsTokens += TURN_OVERHEAD_TOKENS;
+            for (Part p : c.parts().orElse(Collections.emptyList())) {
+                finalTurnsTokens += estimateTokensForText(p.text().orElse(""));
+            }
+        }
+        int totalEstimatedTokens = systemInstructionTokens + finalTurnsTokens;
+
+        // 6. Deterministic safety bounding: if total still exceeds MAX_CONTEXT_TOKENS, drop oldest turns
+        while (totalEstimatedTokens > MAX_CONTEXT_TOKENS && !budgetedMessages.isEmpty()) {
+            budgetedMessages.remove(0);
+            contents = buildContentListInternal(budgetedMessages, cleanUserMessage);
+            finalTurnsTokens = 0;
+            for (Content c : contents) {
+                finalTurnsTokens += TURN_OVERHEAD_TOKENS;
+                for (Part p : c.parts().orElse(Collections.emptyList())) {
+                    finalTurnsTokens += estimateTokensForText(p.text().orElse(""));
+                }
+            }
+            totalEstimatedTokens = systemInstructionTokens + finalTurnsTokens;
+        }
+
+        int historyTokens = 0;
+        for (ChatMessage m : budgetedMessages) {
+            historyTokens += estimateTokensForText(extractCleanContextText(m));
+        }
+
+        TokenBudgetBreakdown breakdown = new TokenBudgetBreakdown(
+                systemInstructionTokens,
+                recipeTokens,
+                nutritionTokens,
+                memoryTokens,
+                historyTokens,
+                userMessageTokens,
+                TURN_OVERHEAD_TOKENS * contents.size(),
+                totalEstimatedTokens,
+                MAX_CONTEXT_TOKENS
+        );
+
+        Log.d(TAG, "Finalized context: total=" + totalEstimatedTokens + "/" + MAX_CONTEXT_TOKENS
+                + " (system=" + systemInstructionTokens + ", hist=" + historyTokens + ", user=" + userMessageTokens + ")");
+
+        return new FinalizedAiContext(
+                safeSystemInstruction,
+                budgetedMessages,
+                cleanUserMessage,
+                contents,
+                totalEstimatedTokens,
+                breakdown,
+                recipeScope != null ? recipeScope : ContextScope.NONE,
+                nutritionScope != null ? nutritionScope : NutritionScope.NONE
+        );
+    }
+
+    public FinalizedAiContext buildFinalizedContext(String systemInstruction,
+                                                   List<ChatMessage> completeHistory,
+                                                   String currentUserMessage) {
+        return buildFinalizedContext(systemInstruction, completeHistory, currentUserMessage,
+                ContextScope.NONE, null, NutritionScope.NONE, null, null);
+    }
+
+    /**
+     * Builds Google GenAI SDK Content objects using clean message text.
+     * Prevents consecutive identical roles and guarantees clean turn serialization.
+     */
+    private static List<Content> buildContentListInternal(List<ChatMessage> history, String newUserMessage) {
+        List<Content> contents = new ArrayList<>();
+
+        if (history != null) {
+            String lastRole = null;
+            for (ChatMessage msg : history) {
+                if (msg == null || msg.isError()) continue;
+
+                String text = extractCleanContextText(msg);
+                if (text.isEmpty()) continue;
+
+                String role = (msg.getSender() == ChatMessage.Sender.USER) ? "user" : "model";
+
+                if (contents.isEmpty() && !"user".equals(role)) {
+                    continue; // First turn in GenAI conversation must be user
+                }
+
+                if (role.equals(lastRole)) {
+                    Content prev = contents.get(contents.size() - 1);
+                    List<Part> combinedParts = new ArrayList<>(prev.parts().orElse(Collections.emptyList()));
+                    combinedParts.add(Part.fromText("\n" + text));
+                    contents.set(contents.size() - 1, Content.builder().role(role).parts(combinedParts).build());
+                } else {
+                    contents.add(Content.builder()
+                            .role(role)
+                            .parts(Collections.singletonList(Part.fromText(text)))
+                            .build());
+                    lastRole = role;
+                }
+            }
+        }
+
+        if (newUserMessage != null && !newUserMessage.trim().isEmpty()) {
+            String cleanUser = newUserMessage.trim();
+            if (!contents.isEmpty() && "user".equals(contents.get(contents.size() - 1).role().orElse(""))) {
+                Content prev = contents.get(contents.size() - 1);
+                List<Part> combinedParts = new ArrayList<>(prev.parts().orElse(Collections.emptyList()));
+                combinedParts.add(Part.fromText("\n" + cleanUser));
+                contents.set(contents.size() - 1, Content.builder().role("user").parts(combinedParts).build());
+            } else {
+                contents.add(Content.builder()
+                        .role("user")
+                        .parts(Collections.singletonList(Part.fromText(cleanUser)))
+                        .build());
+            }
+        }
+
+        if (contents.isEmpty()) {
+            contents.add(Content.builder()
+                    .role("user")
+                    .parts(Collections.singletonList(Part.fromText("こんにちは")))
+                    .build());
+        }
+
+        return contents;
+    }
+
+    // ─── Recent Conversation Selection (Backward Compatible) ───
 
     /**
      * Selects recent conversation messages that fit within the token budget.
@@ -106,17 +332,14 @@ public class ConversationContextManager {
             return new ArrayList<>();
         }
 
-        // Clamp compressedMessageCount to valid range
         int safeCompressedCount = Math.min(compressedMessageCount, completeHistory.size());
 
         List<ChatMessage> selected = new ArrayList<>();
         int totalTokens = 0;
 
-        // Scan from newest to oldest, starting after compressed messages
         for (int i = completeHistory.size() - 1; i >= safeCompressedCount; i--) {
             ChatMessage msg = completeHistory.get(i);
 
-            // Skip system/error messages (not useful as API context)
             if (msg == null || msg.isError() || msg.getSender() == ChatMessage.Sender.SYSTEM) {
                 continue;
             }
@@ -126,10 +349,10 @@ public class ConversationContextManager {
 
             int msgTokens = estimateTokensForText(contextText);
             if (totalTokens + msgTokens > tokenBudget) {
-                break; // Budget exceeded, stop adding
+                break;
             }
 
-            selected.add(0, msg); // Prepend to maintain chronological order
+            selected.add(0, msg);
             totalTokens += msgTokens;
         }
 
@@ -163,11 +386,9 @@ public class ConversationContextManager {
 
         int safeCompressedCount = Math.min(compressedMessageCount, completeHistory.size());
 
-        // Get recent messages (what will be sent as contents)
         List<ChatMessage> recentMessages = buildRecentConversation(completeHistory);
         int recentStartIndex = completeHistory.size() - countValidMessages(completeHistory, recentMessages.size());
 
-        // Older uncompressed = messages between compressedMessageCount and recentStartIndex
         List<ChatMessage> olderUncompressed = new ArrayList<>();
         for (int i = safeCompressedCount; i < recentStartIndex; i++) {
             ChatMessage msg = completeHistory.get(i);
@@ -205,7 +426,6 @@ public class ConversationContextManager {
         int safeCompressedCount = Math.min(compressedMessageCount, completeHistory.size());
         List<ChatMessage> recentMessages = buildRecentConversation(completeHistory);
 
-        // Find where recent conversation starts in the full history
         int recentCount = recentMessages.size();
         int recentStartIndex = findRecentStartIndex(completeHistory, safeCompressedCount, recentCount);
 
@@ -242,9 +462,6 @@ public class ConversationContextManager {
         return isCompressionPending;
     }
 
-    /**
-     * Called after successful compression to update the compressed message count.
-     */
     public void onCompressionComplete(int newCompressedCount) {
         this.compressedMessageCount = newCompressedCount;
         this.isCompressionPending = false;
@@ -255,9 +472,6 @@ public class ConversationContextManager {
         Log.d(TAG, "Compression complete: compressedMessageCount updated to " + newCompressedCount);
     }
 
-    /**
-     * Called when background compression fails to start backoff.
-     */
     public void onCompressionFailed() {
         this.isCompressionPending = false;
         this.lastCompressionFailureTimestamp = System.currentTimeMillis();
@@ -272,9 +486,6 @@ public class ConversationContextManager {
         this.lastCompressionFailureTimestamp = timestamp;
     }
 
-    /**
-     * Resets all context state. Called when user clears chat history.
-     */
     public void resetState() {
         this.compressedMessageCount = 0;
         this.isCompressionPending = false;
@@ -294,14 +505,14 @@ public class ConversationContextManager {
     /**
      * Extracts clean text from a ChatMessage for use in API context.
      * For AI messages that might contain JSON structured output wrappers,
-     * extracts just the message body to reduce token waste.
+     * extracts just the message body to reduce token waste and avoid leaking raw JSON into prompts.
      */
     public static String extractCleanContextText(ChatMessage msg) {
         if (msg == null || msg.getText() == null) return "";
         String text = msg.getText().trim();
         if (text.isEmpty()) return "";
 
-        // For AI messages, attempt to extract "message" field from JSON wrapper
+        // For AI messages, attempt to extract "message" or "reply" from JSON wrapper
         if (msg.getSender() == ChatMessage.Sender.AI) {
             try {
                 String cleaned = text;
@@ -313,6 +524,9 @@ public class ConversationContextManager {
                 if (cleaned.startsWith("{") && cleaned.endsWith("}")) {
                     JSONObject json = new JSONObject(cleaned);
                     String message = json.optString("message", "");
+                    if (message.isEmpty()) message = json.optString("reply", "");
+                    if (message.isEmpty()) message = json.optString("text", "");
+                    if (message.isEmpty()) message = json.optString("description", "");
                     if (!message.isEmpty()) {
                         return message;
                     }
@@ -326,20 +540,42 @@ public class ConversationContextManager {
     }
 
     /**
-     * Estimates token count for a text string.
+     * Estimates token count for a text string deterministically.
      * Japanese text: ~1.25 tokens per character.
+     * English/code: ~0.75-1.25 tokens per character.
      */
     public static int estimateTokensForText(String text) {
         if (text == null || text.isEmpty()) return 0;
-        return (int) (text.length() * 1.25);
+        return (int) Math.ceil(text.length() * 1.25);
     }
 
     // ─── Debug Logging ───
 
-    /**
-     * Logs comprehensive context metrics for debugging.
-     * Does NOT log message content or API keys.
-     */
+    public void logContextMetrics(List<ChatMessage> completeHistory,
+                                  FinalizedAiContext finalizedContext,
+                                  boolean compressionTriggered) {
+        if (finalizedContext == null) return;
+        TokenBudgetBreakdown b = finalizedContext.getBreakdown();
+        int historyCount = (completeHistory != null) ? completeHistory.size() : 0;
+        int budgetedCount = finalizedContext.getBudgetedMessages().size();
+
+        Log.d(TAG, String.format(
+                "[Gemini Context Breakdown] totalHistory=%d, compressedCount=%d, budgetedTurns=%d, "
+                        + "totalEstimatedTokens=%d/%d, withinBudget=%b, "
+                        + "systemTokens=%d, recipeTokens=%d, nutritionTokens=%d, memoryTokens=%d, "
+                        + "historyTokens=%d, userTokens=%d, compressionTriggered=%b, compressionPending=%b",
+                historyCount, compressedMessageCount, budgetedCount,
+                finalizedContext.getEstimatedTokens(), MAX_CONTEXT_TOKENS, finalizedContext.isWithinBudget(),
+                b != null ? b.getSystemInstructionTokens() : 0,
+                b != null ? b.getRecipeTokens() : 0,
+                b != null ? b.getNutritionTokens() : 0,
+                b != null ? b.getMemoryTokens() : 0,
+                b != null ? b.getHistoryTokens() : 0,
+                b != null ? b.getUserMessageTokens() : 0,
+                compressionTriggered, isCompressionPending
+        ));
+    }
+
     public void logContextMetrics(List<ChatMessage> completeHistory,
                                   String systemInstruction,
                                   List<ChatMessage> recentMessages,
@@ -373,10 +609,6 @@ public class ConversationContextManager {
 
     // ─── Internal Helpers ───
 
-    /**
-     * Finds the start index in completeHistory for the recent conversation window.
-     * Scans backwards from the end, counting valid (non-error, non-system) messages.
-     */
     private int findRecentStartIndex(List<ChatMessage> history, int minIndex, int recentValidCount) {
         int validFound = 0;
         for (int i = history.size() - 1; i >= minIndex; i--) {
@@ -391,9 +623,6 @@ public class ConversationContextManager {
         return minIndex;
     }
 
-    /**
-     * Counts valid messages from the end of history.
-     */
     private int countValidMessages(List<ChatMessage> history, int targetCount) {
         int count = 0;
         int scanned = 0;

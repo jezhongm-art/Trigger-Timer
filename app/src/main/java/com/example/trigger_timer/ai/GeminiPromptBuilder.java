@@ -550,7 +550,7 @@ public class GeminiPromptBuilder {
     /**
      * Formats a single recipe into a high-density, token-efficient, compact text representation.
      */
-    private static String formatCompactRecipe(TrainingRecipe recipe) {
+    public static String formatCompactRecipe(TrainingRecipe recipe) {
         if (recipe == null) return "";
         StringBuilder sb = new StringBuilder();
         String name = (recipe.getName() != null && !recipe.getName().trim().isEmpty()) ? recipe.getName() : "名称未設定";
