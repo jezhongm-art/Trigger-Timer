@@ -46,12 +46,12 @@ import javax.net.ssl.SSLException;
 import okhttp3.OkHttpClient;
 
 /**
- * Robust Gemini 3.8 Flash Client with Google GenAI SDK:
- * - Supports 5-tier fallback hierarchy: 3.8 -> 3.7 -> 3.6 -> 3.5 -> 2.5
+ * Robust Gemini 3.6 Flash Client with Google GenAI SDK:
+ * - Supports 5-tier fallback hierarchy: 3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5
  * - Integrates with thread-safe multi-key auto-rotation on 429 / Quota Exhaustion
- * - Prioritizes key rotation within the same model to preserve Gemini 3.8 Flash
+ * - Prioritizes key rotation within the same model to preserve Gemini 3.6 Flash
  * - Falls back to lower models only when the current model cannot be used across all keys
- * - Restores Gemini 3.8 Flash on next requests once temporary cooldown expires
+ * - Restores Gemini 3.6 Flash on next requests once temporary cooldown expires
  */
 public class GeminiClient {
     private static final String TAG = "GeminiClient";
@@ -200,8 +200,8 @@ public class GeminiClient {
                         Log.i(TAG, "[GeminiModel] test_connection_success: model=" + model + ", elapsedMs=" + durationMs);
                         if (callback != null) {
                             final String msg = GeminiModelManager.PRIMARY_MODEL.equals(model)
-                                    ? "Gemini 3.8 Flash への接続に成功しました（正常）"
-                                    : "Gemini 3.8 Flashが一時的に利用不可のため、Fallbackモデル（" + model + "）で接続確認しました。";
+                                    ? "Gemini 3.6 Flash への接続に成功しました（正常）"
+                                    : "Gemini 3.6 Flashが一時的に利用不可のため、Fallbackモデル（" + model + "）で接続確認しました。";
                             mainHandler.post(() -> callback.onSuccess(msg));
                         }
                         return;
@@ -398,13 +398,13 @@ public class GeminiClient {
 
     /**
      * Core execution pipeline combining 5-tier linear model fallback with API key rotation:
-     * 1. Iterates through candidate models (3.8 -> 3.7 -> 3.6 -> 3.5 -> 2.5).
+     * 1. Iterates through candidate models (3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5).
      * 2. For each model, attempts all available enabled API keys in round-robin fashion.
-     * 3. On 429: Rotates API keys on the SAME model first to preserve 3.8 / higher models.
+     * 3. On 429: Rotates API keys on the SAME model first to preserve 3.6 / higher models.
      * 4. On 503 / Timeout: Executes transient retry on same key, then key rotation, and only falls back if all keys fail.
      * 5. On 404 Model Not Found: Directly transitions to next model.
      * 6. On Application bugs (400 Bad Request, NPE, etc.) or Network offline: Terminates immediately without fallback.
-     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts back to 3.8 when cooldown expires.
+     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts back to 3.6 when cooldown expires.
      */
     public void executeWithModelFallbackAndKeyRotation(String operationName,
                                                        ContentCallableWithModel callable,
@@ -543,7 +543,12 @@ public class GeminiClient {
                         }
 
                         // 5. 503 / 502 / 504 / 408 / ServerException / Timeout (already tried transient retry in executeWithRetry)
-                        if (code == 503 || code == 502 || code == 504 || code == 408 || e instanceof ServerException) {
+                        boolean isTimeout = (root instanceof SocketTimeoutException)
+                                || (root instanceof InterruptedIOException && root.getMessage() != null && root.getMessage().toLowerCase().contains("timeout"))
+                                || (e.getMessage() != null && e.getMessage().toLowerCase().contains("timeout"))
+                                || code == 408;
+
+                        if (code == 503 || code == 502 || code == 504 || isTimeout || e instanceof ServerException) {
                             ApiKeyEntry nextKey = keyManager.rotateToNextKey(currentKey.getId(), triedKeyIdsForThisModel);
                             if (nextKey != null) {
                                 int nextIndex = keyManager.getKeyIndex(nextKey.getId());

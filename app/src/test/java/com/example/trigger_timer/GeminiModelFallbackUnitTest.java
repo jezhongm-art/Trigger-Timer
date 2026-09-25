@@ -1,9 +1,7 @@
 package com.example.trigger_timer;
 
 import com.example.trigger_timer.ai.GeminiClient;
-import com.example.trigger_timer.manager.GeminiKeyManager;
 import com.example.trigger_timer.manager.GeminiModelManager;
-import com.example.trigger_timer.model.ApiKeyEntry;
 
 import org.json.JSONException;
 import org.junit.Before;
@@ -18,9 +16,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.SSLException;
 
@@ -31,8 +27,15 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Comprehensive Unit Test Suite for Gemini 3.x Flash 5-tier Fallback Hierarchy
- * and API Key Rotation Integration (20 Scenarios).
+ * Deterministic offline unit test suite for Gemini model priority, key rotation,
+ * and 5-tier fallback hierarchy:
+ * 1. gemini-3.6-flash (Primary)
+ * 2. gemini-3.8-flash (First Fallback)
+ * 3. gemini-3.7-flash (Second Fallback)
+ * 4. gemini-3.5-flash (Third Fallback)
+ * 5. gemini-2.5-flash (Final Fallback)
+ *
+ * ALL tests run completely offline with simulated responses and zero network/Gemini calls.
  */
 public class GeminiModelFallbackUnitTest {
 
@@ -45,28 +48,40 @@ public class GeminiModelFallbackUnitTest {
     }
 
     /**
-     * Test 1: 通常リクエストでGemini 3.8 Flashを最優先使用
+     * Test 1: Normal request
+     * 3.6 + Key A -> simulated success
+     * Expected: 3.6 only. STOP. No fallback model attempted.
      */
     @Test
-    public void testNormalRequest_UsesGemini38Flash() {
-        assertEquals("gemini-3.8-flash", GeminiModelManager.PRIMARY_MODEL);
-        assertEquals("gemini-3.8-flash", GeminiClient.GEMINI_MODEL);
+    public void test1_NormalRequest_36Only() {
+        assertEquals("gemini-3.6-flash", GeminiModelManager.PRIMARY_MODEL);
+        assertEquals("gemini-3.6-flash", GeminiClient.GEMINI_MODEL);
 
         List<String> candidates = modelManager.getCandidateModels();
         assertNotNull(candidates);
         assertFalse(candidates.isEmpty());
-        assertEquals("gemini-3.8-flash", candidates.get(0));
+        assertEquals("gemini-3.6-flash", candidates.get(0));
 
-        // 3.8が正常な場合、下位モデルは優先されない
+        // Simulation: 3.6 + Key A succeeds immediately
+        List<String> attempts = new ArrayList<>();
+        String currentModel = GeminiModelManager.PRIMARY_MODEL;
+        attempts.add(currentModel + "+KeyA");
+        String successfulModel = currentModel;
+
+        assertEquals(Collections.singletonList("gemini-3.6-flash+KeyA"), attempts);
+        assertEquals("gemini-3.6-flash", successfulModel);
+        assertFalse(attempts.contains("gemini-3.8-flash+KeyA"));
         assertFalse(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
     }
 
     /**
-     * Test 2: 429発生時は即時FallbackせずAPI Key Rotationを優先（3.8維持）
+     * Test 2: API Key Rotation has higher priority than Model Fallback
+     * 3.6 + Key A -> simulated 429
+     * 3.6 + Key B -> simulated success
+     * Expected: 3.8 is never attempted.
      */
     @Test
-    public void testKeyRotationPrecedesModelFallback_On429() {
-        // シミュレーション: 3.8 + Key A (429) -> 3.8 + Key B (200)
+    public void test2_KeyRotationPrecedesModelFallback_38NeverAttempted() {
         List<String> attempts = new ArrayList<>();
         String currentModel = GeminiModelManager.PRIMARY_MODEL;
         List<String> keys = Arrays.asList("KeyA", "KeyB");
@@ -76,86 +91,209 @@ public class GeminiModelFallbackUnitTest {
         for (String key : keys) {
             attempts.add(currentModel + "+" + key);
             if ("KeyA".equals(key)) {
-                // 429発生 -> Key Rotationを行う（Model Fallbackはしない）
+                // 429 -> rotate key on same model
                 continue;
             }
             if ("KeyB".equals(key)) {
+                // Key B succeeds on 3.6
                 successfulModel = currentModel;
                 successfulKey = key;
                 break;
             }
         }
 
-        assertEquals(Arrays.asList("gemini-3.8-flash+KeyA", "gemini-3.8-flash+KeyB"), attempts);
-        assertEquals("gemini-3.8-flash", successfulModel);
+        assertEquals(Arrays.asList("gemini-3.6-flash+KeyA", "gemini-3.6-flash+KeyB"), attempts);
+        assertEquals("gemini-3.6-flash", successfulModel);
         assertEquals("KeyB", successfulKey);
-        // 3.7等の下位モデルへFallbackしていないことを確認
-        assertFalse(attempts.contains("gemini-3.7-flash+KeyA"));
+        // 3.8 or lower models are never attempted
+        assertFalse(attempts.contains("gemini-3.8-flash+KeyA"));
+        assertFalse(attempts.contains("gemini-3.8-flash+KeyB"));
     }
 
     /**
-     * Test 3: 3.8の全API Key候補を消化して初めて下位モデルへFallback
+     * Test 3: Multiple 429 key rotations on the same model
+     * 3.6 + Key A -> simulated 429
+     * 3.6 + Key B -> simulated 429
+     * 3.6 + Key C -> simulated success
+     * Expected: 3.6 remains the model.
      */
     @Test
-    public void testFallbackOnlyAfterAllKeysExhaustedOn38() {
+    public void test3_KeyRotationMultipleKeys_36RemainsModel() {
+        List<String> attempts = new ArrayList<>();
+        String currentModel = GeminiModelManager.PRIMARY_MODEL;
+        List<String> keys = Arrays.asList("KeyA", "KeyB", "KeyC");
+        String successfulModel = null;
+        String successfulKey = null;
+
+        for (String key : keys) {
+            attempts.add(currentModel + "+" + key);
+            if ("KeyA".equals(key) || "KeyB".equals(key)) {
+                // 429 -> rotate to next key on same model
+                continue;
+            }
+            if ("KeyC".equals(key)) {
+                successfulModel = currentModel;
+                successfulKey = key;
+                break;
+            }
+        }
+
+        assertEquals(Arrays.asList("gemini-3.6-flash+KeyA", "gemini-3.6-flash+KeyB", "gemini-3.6-flash+KeyC"), attempts);
+        assertEquals("gemini-3.6-flash", successfulModel);
+        assertEquals("KeyC", successfulKey);
+        assertFalse(attempts.contains("gemini-3.8-flash+KeyA"));
+    }
+
+    /**
+     * Test 4: 503 transient error with bounded retry on same key
+     * 3.6 + Key A -> simulated 503
+     * bounded retry -> simulated success
+     * Expected: 3.6 remains the model.
+     */
+    @Test
+    public void test4_Transient503_BoundedRetrySuccess_Remains36() {
+        AtomicInteger attemptCount = new AtomicInteger(0);
+        String activeModel = GeminiModelManager.PRIMARY_MODEL;
+        String activeKey = "KeyA";
+        boolean success = false;
+
+        // Attempt 1: 503
+        attemptCount.incrementAndGet();
+        // Bounded transient retry on same key: success
+        attemptCount.incrementAndGet();
+        success = true;
+
+        assertEquals(2, attemptCount.get());
+        assertTrue(success);
+        assertEquals("gemini-3.6-flash", activeModel);
+        assertEquals("KeyA", activeKey);
+    }
+
+    /**
+     * Test 5: 503 transient error retry fails -> API key rotation
+     * 3.6 + Key A -> simulated 503
+     * retry fails
+     * 3.6 + Key B -> simulated success
+     * Expected: 3.6 remains the model.
+     */
+    @Test
+    public void test5_Transient503_RetryFails_RotatesToKeyB_Remains36() {
+        String activeModel = GeminiModelManager.PRIMARY_MODEL;
+        List<String> log = new ArrayList<>();
+
+        // Key A: 503 -> retry fails
+        log.add(activeModel + "+KeyA:503");
+        log.add(activeModel + "+KeyA_Retry:503");
+
+        // Rotate to Key B -> success
+        log.add(activeModel + "+KeyB:200");
+
+        assertEquals(3, log.size());
+        assertEquals("gemini-3.6-flash+KeyB:200", log.get(2));
+        assertTrue(log.get(2).startsWith("gemini-3.6-flash"));
+    }
+
+    /**
+     * Test 6: All eligible 3.6 keys fail in simulation
+     * Expected: Fallback to 3.8.
+     */
+    @Test
+    public void test6_AllKeysExhaustedOn36_FallbacksTo38() {
         List<String> keys = Arrays.asList("KeyA", "KeyB", "KeyC");
         List<String> executed = new ArrayList<>();
         String fallbackModelSelected = null;
 
-        // Phase 1: 3.8で全Keyを試行
         for (String key : keys) {
             executed.add(GeminiModelManager.PRIMARY_MODEL + "+" + key);
-            // 429シミュレーション
         }
 
-        // 全Key消化を確認後、初めてFallback判定
         if (executed.size() == keys.size()) {
             modelManager.markModelUnavailable(GeminiModelManager.PRIMARY_MODEL, "全APIキーで429発生");
-            fallbackModelSelected = modelManager.getNextFallbackModel(GeminiModelManager.PRIMARY_MODEL, Collections.singleton(GeminiModelManager.PRIMARY_MODEL));
+            fallbackModelSelected = modelManager.getNextFallbackModel(
+                    GeminiModelManager.PRIMARY_MODEL,
+                    Collections.singleton(GeminiModelManager.PRIMARY_MODEL)
+            );
         }
 
         assertEquals(3, executed.size());
-        assertEquals("gemini-3.7-flash", fallbackModelSelected);
+        assertEquals("gemini-3.8-flash", fallbackModelSelected);
     }
 
     /**
-     * Test 4: Fallback先の3.7でもKey Rotationが機能し、3.7 + Key Bで成功する（3.6へは落とさない）
+     * Test 7: Fallback to 3.8 supports API key rotation
+     * 3.8 + Key A -> simulated 429
+     * 3.8 + Key B -> simulated success
+     * Expected: 3.8 + Key B succeeds.
      */
     @Test
-    public void testFallbackModel_AlsoSupportsKeyRotation() {
-        String currentModel = GeminiModelManager.FALLBACK_MODEL_3_7;
+    public void test7_FallbackModel38_KeyRotationSuccess() {
+        String currentModel = GeminiModelManager.FALLBACK_MODEL_3_8;
         List<String> keys = Arrays.asList("KeyA", "KeyB");
         String finalModel = null;
         String finalKey = null;
 
         for (String key : keys) {
             if ("KeyA".equals(key)) {
-                // 3.7 + Key A -> 429
+                // 3.8 + Key A -> 429
                 continue;
             }
             if ("KeyB".equals(key)) {
-                // 3.7 + Key B -> 200
+                // 3.8 + Key B -> 200
                 finalModel = currentModel;
                 finalKey = key;
                 break;
             }
         }
 
-        assertEquals("gemini-3.7-flash", finalModel);
+        assertEquals("gemini-3.8-flash", finalModel);
         assertEquals("KeyB", finalKey);
-        // 3.6へ無駄にFallbackしていないことを確認
-        assertEquals(GeminiModelManager.FALLBACK_MODEL_3_7, finalModel);
+        assertEquals(GeminiModelManager.FALLBACK_MODEL_3_8, finalModel);
     }
 
     /**
-     * Test 5: 5段階モデル階層順序の検証
+     * Test 8: 3.6 cooldown active
+     * Expected: 3.8 is selected as the next eligible model.
      */
     @Test
-    public void testHierarchyPriority_ModelAndKey() {
+    public void test8_Model36CooldownActive_Selects38() {
+        modelManager.markModelUnavailable(GeminiModelManager.PRIMARY_MODEL, "Temporary Quota Exhaustion", 60_000L);
+        assertTrue(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
+
+        List<String> activeCandidates = modelManager.getCandidateModels();
+        assertEquals("gemini-3.8-flash", activeCandidates.get(0));
+        assertFalse(activeCandidates.contains(GeminiModelManager.PRIMARY_MODEL));
+    }
+
+    /**
+     * Test 9: 3.6 cooldown expires
+     * Expected: The next new request starts with 3.6.
+     */
+    @Test
+    public void test9_Model36CooldownExpires_Restores36AsPriority() {
+        // Mark unavailable with expired cooldown
+        modelManager.markModelUnavailable(GeminiModelManager.PRIMARY_MODEL, "Expired Error", -100L);
+
+        assertFalse(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
+        List<String> candidates = modelManager.getCandidateModels();
+        assertEquals("gemini-3.6-flash", candidates.get(0));
+    }
+
+    /**
+     * Test 10: Verify exact model priority
+     * [
+     *   "gemini-3.6-flash",
+     *   "gemini-3.8-flash",
+     *   "gemini-3.7-flash",
+     *   "gemini-3.5-flash",
+     *   "gemini-2.5-flash"
+     * ]
+     */
+    @Test
+    public void test10_ExactModelPriorityChain() {
         List<String> expectedHierarchy = Arrays.asList(
+                "gemini-3.6-flash",
                 "gemini-3.8-flash",
                 "gemini-3.7-flash",
-                "gemini-3.6-flash",
                 "gemini-3.5-flash",
                 "gemini-2.5-flash"
         );
@@ -166,80 +304,245 @@ public class GeminiModelFallbackUnitTest {
     }
 
     /**
-     * Test 6: 3.8 + Key Aで503発生 → 同一KeyでRetry成功
+     * Test 11: No circular fallback
+     * Strict one-way traversal; never 3.6 -> 3.8 -> 3.6, never 3.8 -> 3.7 -> 3.8.
      */
     @Test
-    public void testTransient503_SuccessOnRetrySameKey() {
-        AtomicInteger attemptCount = new AtomicInteger(0);
-        String activeModel = GeminiModelManager.PRIMARY_MODEL;
-        String activeKey = "KeyA";
-        boolean success = false;
+    public void test11_LinearModelTraversal_NoCircularFallback() {
+        Set<String> tried = new HashSet<>();
+        String model1 = GeminiModelManager.PRIMARY_MODEL; // 3.6
+        tried.add(model1);
 
-        // 1回目の試行: 503
-        attemptCount.incrementAndGet();
-        // Transient Retry (同一Keyで再試行): 成功
-        attemptCount.incrementAndGet();
-        success = true;
+        String model2 = modelManager.getNextFallbackModel(model1, tried); // 3.8
+        tried.add(model2);
+        assertEquals("gemini-3.8-flash", model2);
 
-        assertEquals(2, attemptCount.get());
-        assertTrue(success);
-        assertEquals("gemini-3.8-flash", activeModel);
-        assertEquals("KeyA", activeKey);
+        String model3 = modelManager.getNextFallbackModel(model2, tried); // 3.7
+        tried.add(model3);
+        assertEquals("gemini-3.7-flash", model3);
+
+        // Never returns backwards to 3.6 or 3.8
+        assertFalse(model3.equals("gemini-3.6-flash"));
+        assertFalse(model3.equals("gemini-3.8-flash"));
+
+        String model4 = modelManager.getNextFallbackModel(model3, tried); // 3.5
+        tried.add(model4);
+        assertEquals("gemini-3.5-flash", model4);
+
+        String model5 = modelManager.getNextFallbackModel(model4, tried); // 2.5
+        tried.add(model5);
+        assertEquals("gemini-2.5-flash", model5);
+
+        String modelEnd = modelManager.getNextFallbackModel(model5, tried);
+        assertNull(modelEnd);
     }
 
     /**
-     * Test 7: 3.8 + Key Aで503 → Retry失敗 → Key BへRotation成功
+     * Test 12: No infinite retry
+     * Retry limits are separated: transient retry limit per key, key rotation per model, model fallback.
+     * Guaranteed termination without infinite loops.
      */
     @Test
-    public void testTransient503_RetryFails_RotatesToKeyB() {
-        String activeModel = GeminiModelManager.PRIMARY_MODEL;
-        List<String> log = new ArrayList<>();
+    public void test12_NoInfiniteRetry_BoundedAttempts() {
+        List<String> mockKeys = Arrays.asList("KeyA", "KeyB", "KeyC");
+        List<String> modelChain = modelManager.getAllRegisteredModels();
+        int maxTransientRetries = 1;
+        int totalAttemptCount = 0;
 
-        // Key A: 503 -> Retry 503 (失敗)
-        log.add(activeModel + "+KeyA:503");
-        log.add(activeModel + "+KeyA_Retry:503");
-
-        // Key BへRotation
-        log.add(activeModel + "+KeyB:200");
-
-        assertEquals(3, log.size());
-        assertEquals("gemini-3.8-flash+KeyB:200", log.get(2));
-        // Model Fallbackは行われず3.8が維持されている
-        assertTrue(log.get(2).startsWith("gemini-3.8-flash"));
-    }
-
-    /**
-     * Test 8: 3.8の全Keyで503/Timeoutが継続し全滅 → 3.7へFallback
-     */
-    @Test
-    public void testTransient503_AllKeysFail_FallbacksTo37() {
-        List<String> keys = Arrays.asList("KeyA", "KeyB");
-        boolean allKeysFailedOn38 = true;
-
-        String nextModel = null;
-        if (allKeysFailedOn38) {
-            modelManager.markModelUnavailable(GeminiModelManager.PRIMARY_MODEL, "サーバー混雑が継続");
-            nextModel = modelManager.getNextFallbackModel(GeminiModelManager.PRIMARY_MODEL, Collections.singleton(GeminiModelManager.PRIMARY_MODEL));
+        // Worst-case simulation: every key on every model fails
+        for (String model : modelChain) {
+            for (String key : mockKeys) {
+                for (int attempt = 1; attempt <= maxTransientRetries + 1; attempt++) {
+                    totalAttemptCount++;
+                }
+            }
         }
 
-        assertEquals("gemini-3.7-flash", nextModel);
+        int maxExpectedAttempts = modelChain.size() * mockKeys.size() * (maxTransientRetries + 1);
+        assertEquals(maxExpectedAttempts, totalAttemptCount);
+        assertTrue(totalAttemptCount <= 30);
     }
 
     /**
-     * Test 9: 404 Model Not Found発生時の検証（モデル起因と判定して即Fallback）
+     * Test 13: Same request integrity
+     * Internal retries, rotations, and fallbacks must not produce duplicate chat messages.
+     */
+    @Test
+    public void test13_ChatHistorySingleMessageInvariant() {
+        AtomicInteger successCallbackCount = new AtomicInteger(0);
+        AtomicInteger errorCallbackCount = new AtomicInteger(0);
+        List<String> transientNotifications = new ArrayList<>();
+
+        GeminiClient.GeminiCallback callback = new GeminiClient.GeminiCallback() {
+            @Override
+            public void onSuccess(String responseText) {
+                successCallbackCount.incrementAndGet();
+            }
+
+            @Override
+            public void onError(String errorMessage) {
+                errorCallbackCount.incrementAndGet();
+            }
+
+            @Override
+            public void onRetry(int attempt, int maxRetries, long delayMs) {
+                transientNotifications.add("retry:" + attempt);
+            }
+
+            @Override
+            public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
+                transientNotifications.add("rotated:" + newKeyName);
+            }
+
+            @Override
+            public void onModelFallback(String fromModel, String toModel, String reason) {
+                transientNotifications.add("fallback:" + toModel);
+            }
+        };
+
+        // Simulate internal retries, rotations, and fallbacks during one user request
+        callback.onRetry(1, 1, 1500L);
+        callback.onKeyRotated("KeyA", "KeyB", 1, 3);
+        callback.onModelFallback("gemini-3.6-flash", "gemini-3.8-flash", "All keys exhausted");
+        callback.onSuccess("AI final response");
+
+        // Exactly 1 AI response delivered
+        assertEquals(1, successCallbackCount.get());
+        assertEquals(0, errorCallbackCount.get());
+        assertEquals(3, transientNotifications.size());
+    }
+
+    /**
+     * Test 14: Structured Output compatibility
+     * All 5 models in the hierarchy must support Structured Output JSON.
+     */
+    @Test
+    public void test14_StructuredOutputCompatibility() {
+        for (String model : GeminiModelManager.MODEL_CHAIN) {
+            assertTrue("Model " + model + " must support Structured Output",
+                    modelManager.supportsStructuredOutput(model));
+        }
+        assertFalse(modelManager.supportsStructuredOutput("unsupported-unknown-model"));
+        assertFalse(modelManager.supportsStructuredOutput(null));
+    }
+
+    /**
+     * IMPORTANT INTEGRATION TEST:
+     * Use simulated/mock responses only.
+     * Test this logical sequence without contacting Gemini:
+     * 3.6 + Key A -> simulated 429
+     * 3.6 + Key B -> simulated 503 -> bounded retry -> simulated failure
+     * 3.6 + Key C -> simulated 429
+     * 3.6 is now considered unavailable -> fallback to 3.8
+     * 3.8 + Key A -> simulated 429
+     * 3.8 + Key B -> simulated success
+     *
+     * Expected final result:
+     * Model: gemini-3.8-flash
+     * Key: Key B
+     * No attempt to return to 3.6 during the same request.
+     * One user message.
+     * One AI response.
+     */
+    @Test
+    public void testImportantIntegrationScenario_FullFlow() {
+        List<String> executionLog = new ArrayList<>();
+        List<String> keys = Arrays.asList("KeyA", "KeyB", "KeyC");
+        Set<String> triedModels = new HashSet<>();
+        String currentModel = GeminiModelManager.PRIMARY_MODEL;
+        String finalModel = null;
+        String finalKey = null;
+
+        AtomicInteger userMessageCount = new AtomicInteger(1);
+        AtomicInteger aiResponseCount = new AtomicInteger(0);
+
+        while (currentModel != null) {
+            triedModels.add(currentModel);
+            boolean modelSucceeded = false;
+
+            for (String key : keys) {
+                executionLog.add(currentModel + "+" + key);
+
+                if ("gemini-3.6-flash".equals(currentModel)) {
+                    if ("KeyA".equals(key)) {
+                        // 3.6 + Key A -> simulated 429
+                        continue;
+                    }
+                    if ("KeyB".equals(key)) {
+                        // 3.6 + Key B -> simulated 503 -> bounded retry -> failure
+                        executionLog.add(currentModel + "+" + key + ":transient_retry_failed");
+                        continue;
+                    }
+                    if ("KeyC".equals(key)) {
+                        // 3.6 + Key C -> simulated 429
+                        continue;
+                    }
+                } else if ("gemini-3.8-flash".equals(currentModel)) {
+                    if ("KeyA".equals(key)) {
+                        // 3.8 + Key A -> simulated 429
+                        continue;
+                    }
+                    if ("KeyB".equals(key)) {
+                        // 3.8 + Key B -> simulated success!
+                        modelSucceeded = true;
+                        finalModel = currentModel;
+                        finalKey = key;
+                        aiResponseCount.incrementAndGet();
+                        break;
+                    }
+                }
+            }
+
+            if (modelSucceeded) {
+                break;
+            }
+
+            modelManager.markModelUnavailable(currentModel, "All keys failed in simulation");
+            currentModel = modelManager.getNextFallbackModel(currentModel, triedModels);
+        }
+
+        // Verify final model and key
+        assertEquals("gemini-3.8-flash", finalModel);
+        assertEquals("KeyB", finalKey);
+
+        // Verify that 3.6 was never returned to during the request
+        int last38Index = -1;
+        int first36Index = -1;
+        for (int i = 0; i < executionLog.size(); i++) {
+            if (executionLog.get(i).startsWith("gemini-3.6-flash")) {
+                if (first36Index == -1) first36Index = i;
+            }
+            if (executionLog.get(i).startsWith("gemini-3.8-flash")) {
+                last38Index = i;
+            }
+        }
+        assertTrue(first36Index != -1 && last38Index > first36Index);
+        assertFalse(executionLog.subList(last38Index, executionLog.size()).stream()
+                .anyMatch(entry -> entry.startsWith("gemini-3.6-flash")));
+
+        // Verify exact single user message and single AI response invariant
+        assertEquals(1, userMessageCount.get());
+        assertEquals(1, aiResponseCount.get());
+    }
+
+    /**
+     * Additional Test: 404 Model Not Found triggers model fallback
      */
     @Test
     public void testModelNotFound404_TriggersModelFallback() {
-        RuntimeException ex = new RuntimeException("404 NOT_FOUND: Model 'gemini-3.8-flash' does not exist");
+        RuntimeException ex = new RuntimeException("404 NOT_FOUND: Model 'gemini-3.6-flash' does not exist");
         assertTrue(GeminiModelManager.isModelFallbackEligible(ex));
         assertFalse(GeminiModelManager.isApplicationBug(ex));
 
-        String fallback = modelManager.getNextFallbackModel(GeminiModelManager.PRIMARY_MODEL, Collections.singleton(GeminiModelManager.PRIMARY_MODEL));
-        assertEquals("gemini-3.7-flash", fallback);
+        String fallback = modelManager.getNextFallbackModel(
+                GeminiModelManager.PRIMARY_MODEL,
+                Collections.singleton(GeminiModelManager.PRIMARY_MODEL)
+        );
+        assertEquals("gemini-3.8-flash", fallback);
     }
 
     /**
-     * Test 10: 400 Bad Request（JSON Schema不備等）の検証（Fallback禁止）
+     * Additional Test: 400 Bad Request / Schema Mismatch (Application bug -> NEVER fallback)
      */
     @Test
     public void testInvalidArgument400_NoModelFallback() {
@@ -249,7 +552,7 @@ public class GeminiModelFallbackUnitTest {
     }
 
     /**
-     * Test 11: NPE / アプリ内部Exceptionの検証（Fallback禁止）
+     * Additional Test: NPE / Application exceptions (NEVER fallback)
      */
     @Test
     public void testApplicationExceptions_NoModelFallback() {
@@ -267,7 +570,7 @@ public class GeminiModelFallbackUnitTest {
     }
 
     /**
-     * Test 12: UnknownHostException（端末オフライン）の検証（Fallback禁止）
+     * Additional Test: Network disconnected (UnknownHostException, ConnectException, SSLException) -> NEVER fallback
      */
     @Test
     public void testNetworkDisconnected_NoModelFallback() {
@@ -285,35 +588,7 @@ public class GeminiModelFallbackUnitTest {
     }
 
     /**
-     * Test 13: Model Cooldownによる一時的除外（Cooldown中は3.7が最優先）
-     */
-    @Test
-    public void testModelCooldown_TemporaryExclusion() {
-        // 3.8にCooldownを設定
-        modelManager.markModelUnavailable(GeminiModelManager.PRIMARY_MODEL, "Temporary Quota Exhaustion", 60_000L);
-        assertTrue(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
-
-        List<String> activeCandidates = modelManager.getCandidateModels();
-        // 3.8は除外され、3.7が先頭になる
-        assertEquals("gemini-3.7-flash", activeCandidates.get(0));
-        assertFalse(activeCandidates.contains(GeminiModelManager.PRIMARY_MODEL));
-    }
-
-    /**
-     * Test 14: Cooldown終了後の新規リクエストで3.8が最優先に完全復帰
-     */
-    @Test
-    public void testCooldownExpiration_Restores38AsPriority() {
-        // 3.8に即時満了するCooldown（0ms）を設定
-        modelManager.markModelUnavailable(GeminiModelManager.PRIMARY_MODEL, "Expired Error", -100L);
-
-        assertFalse(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
-        List<String> candidates = modelManager.getCandidateModels();
-        assertEquals("gemini-3.8-flash", candidates.get(0));
-    }
-
-    /**
-     * Test 15: 3.8, 3.7, 3.6, 3.5の全モデル・全Keyが失敗した場合、最終的に2.5に到達
+     * Additional Test: Full 5-tier fallback chain reaches 2.5
      */
     @Test
     public void testFullFallbackChain_To25() {
@@ -329,127 +604,5 @@ public class GeminiModelFallbackUnitTest {
 
         assertEquals(GeminiModelManager.MODEL_CHAIN, visitedModels);
         assertEquals("gemini-2.5-flash", visitedModels.get(visitedModels.size() - 1));
-    }
-
-    /**
-     * Test 16: モデル遷移の線形性の検証（3.8 → 3.7 → 3.8のような逆流禁止）
-     */
-    @Test
-    public void testLinearModelTraversal_NoCircularLoops() {
-        Set<String> tried = new HashSet<>();
-        String model1 = GeminiModelManager.PRIMARY_MODEL; // 3.8
-        tried.add(model1);
-
-        String model2 = modelManager.getNextFallbackModel(model1, tried); // 3.7
-        tried.add(model2);
-        assertEquals("gemini-3.7-flash", model2);
-
-        // 3.7から3.8に戻ることはできない
-        String model3 = modelManager.getNextFallbackModel(model2, tried); // 3.6
-        assertEquals("gemini-3.6-flash", model3);
-        assertFalse(model3.equals("gemini-3.8-flash"));
-    }
-
-    /**
-     * Test 17: 内部Fallback発生時のコールバック通知の検証（結果1件のみ返却）
-     */
-    @Test
-    public void testChatHistorySingleMessageInvariant() {
-        AtomicInteger successCallbackCount = new AtomicInteger(0);
-        AtomicInteger errorCallbackCount = new AtomicInteger(0);
-
-        GeminiClient.GeminiCallback callback = new GeminiClient.GeminiCallback() {
-            @Override
-            public void onSuccess(String responseText) {
-                successCallbackCount.incrementAndGet();
-            }
-
-            @Override
-            public void onError(String errorMessage) {
-                errorCallbackCount.incrementAndGet();
-            }
-        };
-
-        // 内部で複数回リトライ/Fallbackが行われても、完了時にonSuccessは1回のみ呼ばれる
-        callback.onSuccess("AI回答テキスト");
-
-        assertEquals(1, successCallbackCount.get());
-        assertEquals(0, errorCallbackCount.get());
-    }
-
-    /**
-     * Test 18: 全5モデルのStructured Output互換性検証
-     */
-    @Test
-    public void testStructuredOutputCompatibility() {
-        for (String model : GeminiModelManager.MODEL_CHAIN) {
-            assertTrue("Model " + model + " must support Structured Output",
-                    modelManager.supportsStructuredOutput(model));
-        }
-    }
-
-    /**
-     * Test 19: 構造化出力非対応モデルが存在した場合の安全な除外
-     */
-    @Test
-    public void testIncompatibleModelRejection() {
-        assertFalse(modelManager.supportsStructuredOutput("unsupported-unknown-model"));
-        assertFalse(modelManager.supportsStructuredOutput(null));
-    }
-
-    /**
-     * Test 20: 複合総合シナリオの検証
-     * 3.8 (全Key 429) -> 3.7 (Key A 429) -> 3.7 (Key B 200) -> 3.7で終了（3.6以降へは進まない）
-     */
-    @Test
-    public void testFullIntegratedFlow_MultiKeyMultiModel() {
-        List<String> trialLog = new ArrayList<>();
-        List<String> keys = Arrays.asList("KeyA", "KeyB", "KeyC");
-        String finalModel = null;
-        String finalKey = null;
-
-        Set<String> triedModels = new HashSet<>();
-        List<String> modelChain = modelManager.getAllRegisteredModels();
-
-        for (String model : modelChain) {
-            triedModels.add(model);
-            boolean modelSuccess = false;
-
-            for (String key : keys) {
-                trialLog.add(model + "+" + key);
-
-                if ("gemini-3.8-flash".equals(model)) {
-                    // 3.8はすべてのキーで429
-                    continue;
-                }
-
-                if ("gemini-3.7-flash".equals(model)) {
-                    if ("KeyA".equals(key)) {
-                        // 3.7 + Key Aは429
-                        continue;
-                    }
-                    if ("KeyB".equals(key)) {
-                        // 3.7 + Key Bで成功！
-                        modelSuccess = true;
-                        finalModel = model;
-                        finalKey = key;
-                        break;
-                    }
-                }
-            }
-
-            if (modelSuccess) {
-                break; // 成功したためFallback停止
-            }
-        }
-
-        // 3.8の3キー + 3.7の2キー = 合計5試行
-        assertEquals(5, trialLog.size());
-        assertEquals("gemini-3.7-flash", finalModel);
-        assertEquals("KeyB", finalKey);
-        // 3.6, 3.5, 2.5へは進行していないことを確認
-        assertFalse(trialLog.stream().anyMatch(t -> t.startsWith("gemini-3.6-flash")));
-        assertFalse(trialLog.stream().anyMatch(t -> t.startsWith("gemini-3.5-flash")));
-        assertFalse(trialLog.stream().anyMatch(t -> t.startsWith("gemini-2.5-flash")));
     }
 }

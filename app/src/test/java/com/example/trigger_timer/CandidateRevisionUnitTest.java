@@ -269,7 +269,7 @@ public class CandidateRevisionUnitTest {
     public void test9_ApiKeyRotationDuringRevision_ProducesSingleCandidate() {
         AtomicInteger candidateCreationCount = new AtomicInteger(0);
         List<String> mockKeys = Arrays.asList("KeyA", "KeyB");
-        String currentModel = "gemini-3.8-flash";
+        String currentModel = "gemini-3.6-flash";
 
         for (String key : mockKeys) {
             if ("KeyA".equals(key)) {
@@ -288,19 +288,19 @@ public class CandidateRevisionUnitTest {
 
     /**
      * Test 10: Model Fallback発生時 → Candidate重複なし
-     * 3.8で失敗し3.7へFallbackした場合でも、生成されるCandidateは1件のみ。
+     * 3.6で失敗し3.8へFallbackした場合でも、生成されるCandidateは1件のみ。
      */
     @Test
     public void test10_ModelFallbackDuringRevision_ProducesSingleCandidate() {
         AtomicInteger candidateCreationCount = new AtomicInteger(0);
-        List<String> models = Arrays.asList("gemini-3.8-flash", "gemini-3.7-flash");
+        List<String> models = Arrays.asList("gemini-3.6-flash", "gemini-3.8-flash");
 
         for (String model : models) {
-            if ("gemini-3.8-flash".equals(model)) {
+            if ("gemini-3.6-flash".equals(model)) {
                 // モデル利用不可シミュレーション
                 continue;
             }
-            if ("gemini-3.7-flash".equals(model)) {
+            if ("gemini-3.8-flash".equals(model)) {
                 candidateCreationCount.incrementAndGet();
                 break;
             }

@@ -24,17 +24,18 @@ import javax.net.ssl.SSLException;
 /**
  * Manages Gemini AI model selection, 5-tier fallback hierarchy, temporary cooldown,
  * and error eligibility classification:
- * - Primary Model: Gemini 3.8 Flash ("gemini-3.8-flash")
- * - Fallback Chain: 3.8 -> 3.7 -> 3.6 -> 3.5 -> 2.5
- * - Strictly prioritizes 3.8 Flash; falls back only when 3.8 is unavailable across all keys
- * - Restores 3.8 Flash immediately on subsequent requests once temporary cooldown expires
+ * - Primary Model: Gemini 3.6 Flash ("gemini-3.6-flash")
+ * - Fallback Chain: 3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5
+ * - Strictly prioritizes 3.6 Flash; falls back only when 3.6 is unavailable across all keys
+ * - Restores 3.6 Flash immediately on subsequent requests once temporary cooldown expires
  */
 public class GeminiModelManager {
 
     private static final String TAG = "GeminiModelManager";
 
     // 5-tier Model Hierarchy identifiers
-    public static final String PRIMARY_MODEL = "gemini-3.8-flash";
+    public static final String PRIMARY_MODEL = "gemini-3.6-flash";
+    public static final String FALLBACK_MODEL_3_8 = "gemini-3.8-flash";
     public static final String FALLBACK_MODEL_3_7 = "gemini-3.7-flash";
     public static final String FALLBACK_MODEL_3_6 = "gemini-3.6-flash";
     public static final String FALLBACK_MODEL_3_5 = "gemini-3.5-flash";
@@ -44,8 +45,8 @@ public class GeminiModelManager {
     public static final List<String> MODEL_CHAIN = Collections.unmodifiableList(
             Arrays.asList(
                     PRIMARY_MODEL,
+                    FALLBACK_MODEL_3_8,
                     FALLBACK_MODEL_3_7,
-                    FALLBACK_MODEL_3_6,
                     FALLBACK_MODEL_3_5,
                     FALLBACK_MODEL_2_5
             )
@@ -72,7 +73,7 @@ public class GeminiModelManager {
     }
 
     /**
-     * Returns all registered models in priority order (3.8 -> 3.7 -> 3.6 -> 3.5 -> 2.5).
+     * Returns all registered models in priority order (3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5).
      */
     public List<String> getAllRegisteredModels() {
         return MODEL_CHAIN;
@@ -81,7 +82,7 @@ public class GeminiModelManager {
     /**
      * Returns candidate models for a new user request in priority order.
      * Models currently in cooldown are temporarily excluded from the returned candidates.
-     * When cooldown expires, 3.8 is automatically restored as the first candidate.
+     * When cooldown expires, 3.6 is automatically restored as the first candidate.
      */
     public synchronized List<String> getCandidateModels() {
         List<String> activeCandidates = new ArrayList<>();
@@ -178,6 +179,14 @@ public class GeminiModelManager {
      * during the current user request.
      */
     public synchronized String getNextFallbackModel(String currentModel, Set<String> triedModels) {
+        if (currentModel == null) {
+            for (String model : MODEL_CHAIN) {
+                if (triedModels == null || !triedModels.contains(model)) {
+                    return model;
+                }
+            }
+            return null;
+        }
         boolean foundCurrent = false;
         for (String model : MODEL_CHAIN) {
             if (model.equals(currentModel)) {
