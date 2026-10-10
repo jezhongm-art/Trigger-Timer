@@ -23,6 +23,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.cardview.widget.CardView;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -30,6 +31,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.trigger_timer.R;
+import com.example.trigger_timer.ai.ChatActionMode;
 import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.ai.ContextScope;
 import com.example.trigger_timer.ai.GeminiChatManager;
@@ -69,6 +71,10 @@ public class AiChatActivity extends AppCompatActivity implements
     private ImageView btnGeminiSettings;
     private CardView cardScopeSelector;
     private TextView tvScopeSelectorText;
+    private TextView btnModeOff;
+    private TextView btnModeMeal;
+    private TextView btnModeTrainingMenu;
+    private static final String KEY_SAVED_ACTION_MODE = "saved_chat_action_mode";
     private CardView cardApiKeyBanner;
     private MaterialButton btnSetupApiKeyBanner;
     private RecyclerView rvChatMessages;
@@ -122,8 +128,45 @@ public class AiChatActivity extends AppCompatActivity implements
         setupRecyclerView();
         setupListeners();
 
+        if (savedInstanceState != null && savedInstanceState.containsKey(KEY_SAVED_ACTION_MODE)) {
+            try {
+                ChatActionMode restored = ChatActionMode.valueOf(savedInstanceState.getString(KEY_SAVED_ACTION_MODE));
+                chatManager.setChatActionMode(restored);
+            } catch (Exception ignored) {}
+        }
+        updateActionModeUi(chatManager.getChatActionMode());
+
         updateApiKeyBanner();
         updateContextSummary();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (chatManager != null) {
+            outState.putString(KEY_SAVED_ACTION_MODE, chatManager.getChatActionMode().name());
+        }
+    }
+
+    private void setChatActionMode(ChatActionMode mode) {
+        chatManager.setChatActionMode(mode);
+        updateActionModeUi(mode);
+    }
+
+    private void updateActionModeUi(ChatActionMode mode) {
+        if (mode == null) mode = ChatActionMode.OFF;
+        if (btnModeOff != null) {
+            btnModeOff.setBackgroundResource(mode == ChatActionMode.OFF ? R.drawable.bg_chat_mode_selected : R.drawable.bg_chat_mode_unselected);
+            btnModeOff.setTextColor(ContextCompat.getColor(this, mode == ChatActionMode.OFF ? R.color.text_primary : R.color.text_secondary));
+        }
+        if (btnModeMeal != null) {
+            btnModeMeal.setBackgroundResource(mode == ChatActionMode.MEAL ? R.drawable.bg_chat_mode_selected : R.drawable.bg_chat_mode_unselected);
+            btnModeMeal.setTextColor(ContextCompat.getColor(this, mode == ChatActionMode.MEAL ? R.color.text_primary : R.color.text_secondary));
+        }
+        if (btnModeTrainingMenu != null) {
+            btnModeTrainingMenu.setBackgroundResource(mode == ChatActionMode.TRAINING_MENU ? R.drawable.bg_chat_mode_selected : R.drawable.bg_chat_mode_unselected);
+            btnModeTrainingMenu.setTextColor(ContextCompat.getColor(this, mode == ChatActionMode.TRAINING_MENU ? R.color.text_primary : R.color.text_secondary));
+        }
     }
 
     @Override
@@ -162,6 +205,9 @@ public class AiChatActivity extends AppCompatActivity implements
         btnGeminiSettings = findViewById(R.id.btnGeminiSettings);
         cardScopeSelector = findViewById(R.id.cardScopeSelector);
         tvScopeSelectorText = findViewById(R.id.tvScopeSelectorText);
+        btnModeOff = findViewById(R.id.btnModeOff);
+        btnModeMeal = findViewById(R.id.btnModeMeal);
+        btnModeTrainingMenu = findViewById(R.id.btnModeTrainingMenu);
         cardApiKeyBanner = findViewById(R.id.cardApiKeyBanner);
         btnSetupApiKeyBanner = findViewById(R.id.btnSetupApiKeyBanner);
         rvChatMessages = findViewById(R.id.rvChatMessages);
@@ -207,6 +253,16 @@ public class AiChatActivity extends AppCompatActivity implements
         btnSetupApiKeyBanner.setOnClickListener(v -> openGeminiSettings());
 
         cardScopeSelector.setOnClickListener(v -> showScopeSelectionDialog());
+
+        if (btnModeOff != null) {
+            btnModeOff.setOnClickListener(v -> setChatActionMode(ChatActionMode.OFF));
+        }
+        if (btnModeMeal != null) {
+            btnModeMeal.setOnClickListener(v -> setChatActionMode(ChatActionMode.MEAL));
+        }
+        if (btnModeTrainingMenu != null) {
+            btnModeTrainingMenu.setOnClickListener(v -> setChatActionMode(ChatActionMode.TRAINING_MENU));
+        }
 
         // Photo attachment
         btnAttachPhoto.setOnClickListener(v -> {
@@ -561,6 +617,11 @@ public class AiChatActivity extends AppCompatActivity implements
     @Override
     public void onContextScopeChanged(ContextScope scope) {
         updateContextSummary();
+    }
+
+    @Override
+    public void onChatActionModeChanged(ChatActionMode mode) {
+        updateActionModeUi(mode);
     }
 
     // --- OnRecipeProposalActionListener Callbacks ---

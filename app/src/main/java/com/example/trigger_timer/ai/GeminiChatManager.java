@@ -45,6 +45,7 @@ public class GeminiChatManager {
         void onRetryStateChanged(String retryMessage);
         void onContextScopeChanged(ContextScope scope);
         default void onNutritionScopeChanged(NutritionScope scope, String targetDate) {}
+        default void onChatActionModeChanged(ChatActionMode mode) {}
     }
 
     private static GeminiChatManager instance;
@@ -71,6 +72,8 @@ public class GeminiChatManager {
 
     private NutritionScope nutritionScope = NutritionScope.NONE;
     private String selectedNutritionDate = null;
+
+    private ChatActionMode chatActionMode = ChatActionMode.OFF;
 
     // Explicit state manager for pending AI proposals (Recipes and Meals)
     private PendingCandidate activeCandidate = null;
@@ -267,6 +270,24 @@ public class GeminiChatManager {
         }
         Log.d(TAG, "ContextScope updated to: " + scope.name());
         notifyScopeChanged(scope);
+    }
+
+    public synchronized ChatActionMode getChatActionMode() {
+        return chatActionMode;
+    }
+
+    public synchronized void setChatActionMode(ChatActionMode mode) {
+        this.chatActionMode = (mode != null) ? mode : ChatActionMode.OFF;
+        Log.d(TAG, "ChatActionMode updated to: " + this.chatActionMode.name());
+        notifyChatActionModeChanged(this.chatActionMode);
+    }
+
+    private void notifyChatActionModeChanged(ChatActionMode mode) {
+        postToMain(() -> {
+            for (ChatListener l : listeners) {
+                l.onChatActionModeChanged(mode);
+            }
+        });
     }
 
     public synchronized String getSelectedRecipeId() {
@@ -556,20 +577,28 @@ public class GeminiChatManager {
         boolean isCandidateMod = (activeCandidate != null && activeCandidate.isModifiable()
                 && GeminiPromptBuilder.isPendingCandidateModificationRequest(cleanText, activeCandidate));
 
-        // 4. Check if user issued an ambiguous modification request when NO candidate is active
-        if (!isCandidateMod && (activeCandidate == null || !activeCandidate.isModifiable())
-                && GeminiPromptBuilder.isAmbiguousModificationWithoutCandidate(cleanText)) {
+        // 4. Check if user issued an ambiguous modification request when NO candidate is active (mode-gated)
+        ChatActionMode sendMode;
+        synchronized (this) {
+            sendMode = this.chatActionMode;
+        }
+
+        boolean shouldClarifyModification = false;
+        String clarifyText = null;
+
+        if (!isCandidateMod && (activeCandidate == null || !activeCandidate.isModifiable())) {
+            if (sendMode == ChatActionMode.TRAINING_MENU && GeminiPromptBuilder.isRecipeModificationRequest(cleanText)) {
+                shouldClarifyModification = true;
+                clarifyText = "どのトレーニング種目やメニューの修正でしょうか？ご希望の種目名やメニューを教えていただければ、新しくレシピを作成します。";
+            } else if (sendMode == ChatActionMode.MEAL && GeminiPromptBuilder.isMealModificationRequest(cleanText)) {
+                shouldClarifyModification = true;
+                clarifyText = "どの食事記録の修正でしょうか？食品名や食べた分量を教えていただければ、新しく食事記録の候補を作成します。";
+            }
+        }
+
+        if (shouldClarifyModification && clarifyText != null) {
             ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, cleanText);
             messageHistory.add(userMessage);
-
-            String clarifyText;
-            if (GeminiPromptBuilder.isRecipeModificationRequest(cleanText)) {
-                clarifyText = "どのトレーニング種目やメニューの修正でしょうか？ご希望の種目名やメニューを教えていただければ、新しくレシピを作成します。";
-            } else if (GeminiPromptBuilder.isMealModificationRequest(cleanText)) {
-                clarifyText = "どの食事記録の修正でしょうか？食品名や食べた分量を教えていただければ、新しく食事記録の候補を作成します。";
-            } else {
-                clarifyText = "修正対象の候補が見つかりませんでした。新しく作成したいトレーニングメニューや食事内容を教えてください。";
-            }
             ChatMessage aiReply = new ChatMessage(ChatMessage.Sender.AI, clarifyText);
             messageHistory.add(aiReply);
             if (historyRepository != null) {
@@ -682,6 +711,11 @@ public class GeminiChatManager {
                     }
                 }
 
+                ChatActionMode activeActionMode;
+                synchronized (GeminiChatManager.this) {
+                    activeActionMode = GeminiChatManager.this.chatActionMode;
+                }
+
                 // 2. Check intent: revision vs recipe creation vs meal log vs general chat
                 boolean isRecipeRequest = false;
                 boolean isMealLog = false;
@@ -707,24 +741,38 @@ public class GeminiChatManager {
                         );
                     }
                 } else {
-                    isRecipeRequest = GeminiPromptBuilder.isRecipeCreationRequest(cleanText);
-                    ChatMessage recentProposedMeal = getRecentUnsavedProposedMeal();
-                    boolean isMealMod = (recentProposedMeal != null && GeminiPromptBuilder.isMealModificationRequest(cleanText));
-                    isMealLog = GeminiPromptBuilder.isMealLogRequest(cleanText) || isMealMod;
+                    if (activeActionMode == ChatActionMode.MEAL) {
+                        isRecipeRequest = false;
+                        ChatMessage recentProposedMeal = getRecentUnsavedProposedMeal();
+                        boolean isMealMod = (recentProposedMeal != null && GeminiPromptBuilder.isMealModificationRequest(cleanText));
+                        isMealLog = GeminiPromptBuilder.isMealLogRequest(cleanText) || isMealMod;
 
-                    if (isRecipeRequest) {
-                        systemInstruction = GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memory);
-                    } else if (isMealLog) {
-                        String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
-                        String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
-                        systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
-                                cleanText,
-                                isMealMod && recentProposedMeal != null ? recentProposedMeal.getProposedMealRecord() : null,
-                                todayDate,
-                                todayTime
-                        );
+                        if (isMealLog) {
+                            String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
+                            String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
+                            systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
+                                    cleanText,
+                                    isMealMod && recentProposedMeal != null ? recentProposedMeal.getProposedMealRecord() : null,
+                                    todayDate,
+                                    todayTime
+                            );
+                        } else {
+                            systemInstruction = GeminiPromptBuilder.buildSystemInstruction(ChatActionMode.MEAL, activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
+                        }
+                    } else if (activeActionMode == ChatActionMode.TRAINING_MENU) {
+                        isMealLog = false;
+                        isRecipeRequest = GeminiPromptBuilder.isRecipeCreationRequest(cleanText);
+
+                        if (isRecipeRequest) {
+                            systemInstruction = GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memory);
+                        } else {
+                            systemInstruction = GeminiPromptBuilder.buildSystemInstruction(ChatActionMode.TRAINING_MENU, activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
+                        }
                     } else {
-                        systemInstruction = GeminiPromptBuilder.buildSystemInstruction(activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
+                        // OFF Mode: Normal conversation only, no proactive candidate generation
+                        isRecipeRequest = false;
+                        isMealLog = false;
+                        systemInstruction = GeminiPromptBuilder.buildSystemInstruction(ChatActionMode.OFF, activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
                     }
                 }
 
@@ -741,7 +789,8 @@ public class GeminiChatManager {
                         targetRecipe,
                         activeNutritionScope,
                         nutritionContextText,
-                        memory
+                        memory,
+                        activeActionMode
                 );
 
                 effectiveContextManager.logContextMetrics(pastHistory, finalizedContext, false);
@@ -758,7 +807,12 @@ public class GeminiChatManager {
                             GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
 
                             ChatMessage aiMessage;
-                            if (parsed.hasProposedMealRecord()) {
+                            boolean allowMealCandidate = (activeActionMode == ChatActionMode.MEAL)
+                                    || (pendingRevisionCandidate != null && pendingRevisionCandidate.getType() == PendingCandidate.Type.MEAL);
+                            boolean allowRecipeCandidate = (activeActionMode == ChatActionMode.TRAINING_MENU)
+                                    || (pendingRevisionCandidate != null && pendingRevisionCandidate.getType() == PendingCandidate.Type.RECIPE);
+
+                            if (parsed.hasProposedMealRecord() && allowMealCandidate) {
                                 if (pendingRevisionCandidate != null) {
                                     pendingRevisionCandidate.markDiscarded();
                                     ChatMessage oldMsg = findMessageById(pendingRevisionCandidate.getMessageId());
@@ -779,7 +833,7 @@ public class GeminiChatManager {
                                 activeCandidate = newCandidate;
                                 aiMessage.setCandidateId(newCandidate.getId());
                                 aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
-                            } else if (parsed.hasProposedRecipe()) {
+                            } else if (parsed.hasProposedRecipe() && allowRecipeCandidate) {
                                 if (pendingRevisionCandidate != null) {
                                     pendingRevisionCandidate.markDiscarded();
                                     ChatMessage oldMsg = findMessageById(pendingRevisionCandidate.getMessageId());
@@ -1044,16 +1098,24 @@ public class GeminiChatManager {
             return;
         }
 
+        ChatActionMode photoMode;
+        synchronized (GeminiChatManager.this) {
+            photoMode = GeminiChatManager.this.chatActionMode;
+        }
+
         setLoading(true);
-        notifyRetryState("食事写真を解析中...");
+        notifyRetryState(photoMode == ChatActionMode.MEAL ? "食事写真を解析中..." : "写真を解析中...");
 
         Executor exec = (chatExecutor != null) ? chatExecutor : Runnable::run;
         exec.execute(() -> {
             try {
                 String base64Image = ImageUtils.encodeToBase64(imageBytes);
+                String defaultPrompt = (photoMode == ChatActionMode.MEAL)
+                        ? "この食事の写真を解析して、内容と推定栄養素を教えてください。"
+                        : "この写真について教えてください。";
                 String promptText = (userPrompt != null && !userPrompt.trim().isEmpty())
                         ? userPrompt.trim()
-                        : "この食事の写真を解析して、内容と推定栄養素を教えてください。";
+                        : defaultPrompt;
 
                 ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, promptText, base64Image);
                 synchronized (GeminiChatManager.this) {
@@ -1073,12 +1135,16 @@ public class GeminiChatManager {
                         try {
                             GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
                             ChatMessage aiMessage;
-                            if (parsed.hasProposedMealRecord()) {
+                            if (parsed.hasProposedMealRecord() && photoMode == ChatActionMode.MEAL) {
                                 aiMessage = new ChatMessage(
                                         ChatMessage.Sender.AI,
                                         parsed.getMessageText().isEmpty() ? "食事内容と栄養素を推定しました。内容を確認し、食事記録として保存できます。" : parsed.getMessageText(),
                                         parsed.getProposedMealRecord()
                                 );
+                                PendingCandidate newCandidate = new PendingCandidate(aiMessage.getId(), parsed.getProposedMealRecord());
+                                activeCandidate = newCandidate;
+                                aiMessage.setCandidateId(newCandidate.getId());
+                                aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
                             } else {
                                 aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
                             }

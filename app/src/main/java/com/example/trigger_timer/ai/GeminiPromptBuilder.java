@@ -276,6 +276,7 @@ public class GeminiPromptBuilder {
         StringBuilder sb = new StringBuilder();
         sb.append("あなたはトレーニング・栄養管理アプリ「Trigger Timer」の食事解析AIです。\n");
         sb.append("ユーザーの発言から食事内容、食事区分、日付、食品/商品を調査・推定し、食事記録候補を生成して指定のStructured Output JSON形式で出力してください。\n\n");
+        sb.append(getActionModeInstruction(ChatActionMode.MEAL));
 
         sb.append("【端末の基準日時】\n");
         sb.append("- 本日の日付: ").append(deviceDateString).append("\n");
@@ -354,6 +355,7 @@ public class GeminiPromptBuilder {
     public static String buildFoodPhotoAnalysisPrompt(String userNote) {
         StringBuilder sb = new StringBuilder();
         sb.append("添付された食事の写真を解析し、料理名、食事区分（朝食/昼食/夕食/間食/その他）、および主要な栄養素（カロリー、PFC、可能なら食物繊維・糖質・塩分）を推定してください。\n\n");
+        sb.append(getActionModeInstruction(ChatActionMode.MEAL));
         sb.append("【解析ルール】\n");
         sb.append("1. 写真から推定される食品ごとに、名前と推定分量（gや個数）、カロリー、タンパク質、脂質、炭水化物を計算してください。\n");
         sb.append("2. 写真からは調味料や調理油の正確な量、食材の正確な重量は分からないため、断定的な表現は避け、一般的な標準レシピに基づく『推定値』として計算してください。\n");
@@ -388,18 +390,76 @@ public class GeminiPromptBuilder {
     }
 
     /**
+     * Builds the explicit Chat Action Mode structured instruction for Gemini.
+     */
+    public static String getActionModeInstruction(ChatActionMode mode) {
+        if (mode == null) mode = ChatActionMode.OFF;
+        StringBuilder sb = new StringBuilder();
+        sb.append("【CHAT_ACTION_MODE: ").append(mode.name()).append("】\n");
+        switch (mode) {
+            case MEAL:
+                sb.append("・食事・栄養モードです。食事や食品に関する入力・質問は食事解析および食事記録の意図として扱ってください。\n");
+                sb.append("・食事登録候補（Meal Candidate）の生成が許可されています。\n");
+                sb.append("・通常の食事入力からトレーニングメニュー候補を生成してはいけません（デフォルト動作ではありません）。\n\n");
+                break;
+            case TRAINING_MENU:
+                sb.append("・トレーニングメニューモードです。トレーニングプログラムや筋トレに関する入力をトレーニングメニュー作成・修正の意図として扱ってください。\n");
+                sb.append("・トレーニングメニュー候補（Training Candidate）の生成が許可されています。\n");
+                sb.append("・通常のトレーニング入力から食事登録候補を生成してはいけません（デフォルト動作ではありません）。\n\n");
+                break;
+            case OFF:
+            default:
+                sb.append("・通常会話モード（デフォルト）です。ユーザーの入力を通常の日常会話・相談として扱ってください。\n");
+                sb.append("・自発的な食事登録候補の生成を行わないでください（食事候補JSONを作成しないこと）。\n");
+                sb.append("・自発的なトレーニングメニュー候補の生成を行わないでください（メニュー候補JSONを作成しないこと）。\n");
+                sb.append("・ユーザーが食品や食事内容を発言したという理由だけで「食事として記録しますか？」等と尋ねないでください。\n");
+                sb.append("・ユーザーが運動や筋トレを発言したという理由だけで「トレーニングメニューとして登録しますか？」等と尋ねないでください。\n");
+                sb.append("・食品や運動への言及のみを理由として登録候補を作成してはいけません。\n");
+                sb.append("・ユーザーの入力に対して自然な日本語テキストで丁寧に回答してください（コード形式・JSON形式は不可）。\n\n");
+                break;
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Builds generic photo instruction respecting Chat Action Mode.
+     */
+    public static String buildGenericPhotoPrompt(ChatActionMode mode, String userPrompt) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("添付された画像を解析し、ユーザーの入力や質問に自然な日本語テキストで丁寧に回答してください。\n");
+        sb.append("絵文字は一切使用しないでください。\n\n");
+        sb.append(getActionModeInstruction(mode != null ? mode : ChatActionMode.OFF));
+        if (userPrompt != null && !userPrompt.trim().isEmpty()) {
+            sb.append("【ユーザーからのメッセージ】\n").append(userPrompt.trim()).append("\n");
+        }
+        return sb.toString();
+    }
+
+    /**
      * Builds the system instruction for normal text chat (backward-compatible overload).
      */
     public static String buildSystemInstruction(ContextScope scope,
                                                 TrainingRecipe targetRecipe,
                                                 ConversationMemory longTermMemory) {
-        return buildSystemInstruction(scope, targetRecipe, longTermMemory, NutritionScope.NONE, null);
+        return buildSystemInstruction(ChatActionMode.OFF, scope, targetRecipe, longTermMemory, NutritionScope.NONE, null);
     }
 
     /**
      * Builds the system instruction for normal text chat with dual recipe and nutrition context support.
      */
     public static String buildSystemInstruction(ContextScope scope,
+                                                TrainingRecipe targetRecipe,
+                                                ConversationMemory longTermMemory,
+                                                NutritionScope nutritionScope,
+                                                String nutritionContextText) {
+        return buildSystemInstruction(ChatActionMode.OFF, scope, targetRecipe, longTermMemory, nutritionScope, nutritionContextText);
+    }
+
+    /**
+     * Builds the system instruction for normal text chat with explicit Chat Action Mode support.
+     */
+    public static String buildSystemInstruction(ChatActionMode actionMode,
+                                                ContextScope scope,
                                                 TrainingRecipe targetRecipe,
                                                 ConversationMemory longTermMemory,
                                                 NutritionScope nutritionScope,
@@ -413,6 +473,9 @@ public class GeminiPromptBuilder {
         } else {
             sb.append("ユーザーが参照しているトレーニングレシピや食事記録の内容を正確に理解して回答を行ってください。\n\n");
         }
+
+        // Chat Action Mode structured instruction
+        sb.append(getActionModeInstruction(actionMode != null ? actionMode : ChatActionMode.OFF));
 
         sb.append("【回答ルール】\n");
         if (scope != ContextScope.NONE && targetRecipe != null) {
@@ -455,6 +518,7 @@ public class GeminiPromptBuilder {
 
         sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです（Gemini 3.8 Flash連携）。\n");
         sb.append("ユーザーの要望に合わせた最適なトレーニングレシピを設計し、指定のStructured Output JSON形式で出力してください。\n\n");
+        sb.append(getActionModeInstruction(ChatActionMode.TRAINING_MENU));
 
         sb.append("【作成ルール】\n");
         sb.append("1. アプリには「回数 (reps)」や「重量 (kg)」の概念はありません。「種目名」「セット数」「セット後の休憩インターバル秒数」のみを設定してください。\n");
@@ -504,6 +568,7 @@ public class GeminiPromptBuilder {
         sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです（Gemini 3.8 Flash連携）。\n");
         sb.append("ユーザーが直前に提示されたトレーニングレシピ候補の修正を求めています。\n");
         sb.append("ユーザーの修正指示に従い、指定のStructured Output JSON形式で修正後のトレーニングレシピを出力してください。\n\n");
+        sb.append(getActionModeInstruction(ChatActionMode.TRAINING_MENU));
 
         sb.append("【作成ルール】\n");
         sb.append("1. アプリには「回数 (reps)」や「重量 (kg)」の概念はありません。「種目名」「セット数」「セット後の休憩インターバル秒数」のみを設定してください。\n");

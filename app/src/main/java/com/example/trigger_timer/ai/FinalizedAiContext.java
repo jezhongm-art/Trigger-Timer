@@ -25,6 +25,7 @@ public class FinalizedAiContext {
     private final TokenBudgetBreakdown breakdown;
     private final ContextScope contextScope;
     private final NutritionScope nutritionScope;
+    private final ChatActionMode chatActionMode;
 
     public FinalizedAiContext(String systemInstruction,
                               List<ChatMessage> budgetedMessages,
@@ -34,6 +35,19 @@ public class FinalizedAiContext {
                               TokenBudgetBreakdown breakdown,
                               ContextScope contextScope,
                               NutritionScope nutritionScope) {
+        this(systemInstruction, budgetedMessages, userMessage, contents, estimatedTokens, breakdown,
+                contextScope, nutritionScope, ChatActionMode.OFF);
+    }
+
+    public FinalizedAiContext(String systemInstruction,
+                              List<ChatMessage> budgetedMessages,
+                              String userMessage,
+                              List<Content> contents,
+                              int estimatedTokens,
+                              TokenBudgetBreakdown breakdown,
+                              ContextScope contextScope,
+                              NutritionScope nutritionScope,
+                              ChatActionMode chatActionMode) {
         this.systemInstruction = systemInstruction != null ? systemInstruction : "";
         this.budgetedMessages = budgetedMessages != null
                 ? Collections.unmodifiableList(new ArrayList<>(budgetedMessages))
@@ -46,6 +60,7 @@ public class FinalizedAiContext {
         this.breakdown = breakdown;
         this.contextScope = contextScope != null ? contextScope : ContextScope.NONE;
         this.nutritionScope = nutritionScope != null ? nutritionScope : NutritionScope.NONE;
+        this.chatActionMode = chatActionMode != null ? chatActionMode : ChatActionMode.OFF;
     }
 
     public String getSystemInstruction() {
@@ -78,6 +93,10 @@ public class FinalizedAiContext {
 
     public NutritionScope getNutritionScope() {
         return nutritionScope;
+    }
+
+    public ChatActionMode getChatActionMode() {
+        return chatActionMode;
     }
 
     public boolean isWithinBudget() {

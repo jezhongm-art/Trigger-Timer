@@ -117,6 +117,33 @@ public class ConversationContextManager {
                                                    TrainingRecipe targetRecipe,
                                                    NutritionScope nutritionScope,
                                                    String nutritionContextText,
+                                                   ConversationMemory memory,
+                                                   ChatActionMode actionMode) {
+        FinalizedAiContext base = buildFinalizedContext(systemInstruction, completeHistory, currentUserMessage,
+                recipeScope, targetRecipe, nutritionScope, nutritionContextText, memory);
+        if (actionMode == null || actionMode == base.getChatActionMode()) {
+            return base;
+        }
+        return new FinalizedAiContext(
+                base.getSystemInstruction(),
+                base.getBudgetedMessages(),
+                base.getUserMessage(),
+                base.getContents(),
+                base.getEstimatedTokens(),
+                base.getBreakdown(),
+                base.getContextScope(),
+                base.getNutritionScope(),
+                actionMode
+        );
+    }
+
+    public FinalizedAiContext buildFinalizedContext(String systemInstruction,
+                                                   List<ChatMessage> completeHistory,
+                                                   String currentUserMessage,
+                                                   ContextScope recipeScope,
+                                                   TrainingRecipe targetRecipe,
+                                                   NutritionScope nutritionScope,
+                                                   String nutritionContextText,
                                                    ConversationMemory memory) {
 
         String safeSystemInstruction = systemInstruction != null ? systemInstruction.trim() : "";
@@ -238,7 +265,8 @@ public class ConversationContextManager {
                 totalEstimatedTokens,
                 breakdown,
                 recipeScope != null ? recipeScope : ContextScope.NONE,
-                nutritionScope != null ? nutritionScope : NutritionScope.NONE
+                nutritionScope != null ? nutritionScope : NutritionScope.NONE,
+                ChatActionMode.OFF
         );
     }
 
