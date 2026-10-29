@@ -69,6 +69,8 @@ public class MainActivity extends AppCompatActivity implements
     private TextView tvSetTime;
     private MaterialButton btnStart;
     private MaterialButton btnStop;
+    private MaterialButton btnRestart;
+    private MaterialButton btnSkip;
 
     // UI Elements - Settings Cards
     private MaterialSwitch switchMasterTrigger;
@@ -169,6 +171,8 @@ public class MainActivity extends AppCompatActivity implements
         tvSetTime = findViewById(R.id.tvSetTime);
         btnStart = findViewById(R.id.btnStart);
         btnStop = findViewById(R.id.btnStop);
+        btnRestart = findViewById(R.id.btnRestart);
+        btnSkip = findViewById(R.id.btnSkip);
 
         switchMasterTrigger = findViewById(R.id.switchMasterTrigger);
         tvFixedVolumeStatus = findViewById(R.id.tvFixedVolumeStatus);
@@ -222,6 +226,20 @@ public class MainActivity extends AppCompatActivity implements
                 recipeExecutionManager.handleVolumeDownTrigger();
             } else {
                 timerManager.stop();
+            }
+        });
+
+        btnRestart.setOnClickListener(v -> {
+            if (recipeExecutionManager.isRecipeActive()) {
+                recipeExecutionManager.restartCurrentStep();
+            } else {
+                timerManager.restart();
+            }
+        });
+
+        btnSkip.setOnClickListener(v -> {
+            if (recipeExecutionManager.isRecipeActive()) {
+                recipeExecutionManager.skipCurrentStep();
             }
         });
 
@@ -300,6 +318,10 @@ public class MainActivity extends AppCompatActivity implements
 
             layoutRecipeStatus.setVisibility(View.VISIBLE);
             cardStandardDuration.setVisibility(View.GONE);
+            btnRestart.setVisibility(View.VISIBLE);
+            btnRestart.setEnabled(true);
+            btnSkip.setVisibility(View.VISIBLE);
+            btnSkip.setEnabled(true);
 
             if (recipe != null) {
                 tvActiveRecipeName.setText(recipe.getName());
@@ -354,6 +376,12 @@ public class MainActivity extends AppCompatActivity implements
             cardStandardDuration.setVisibility(View.VISIBLE);
             tvTimerLabel.setText(R.string.label_timer);
             btnStart.setText(R.string.btn_start);
+
+            // In standalone timer mode, Skip is hidden/disabled as specified
+            btnSkip.setVisibility(View.GONE);
+            btnSkip.setEnabled(false);
+            btnRestart.setVisibility(View.VISIBLE);
+            btnRestart.setEnabled(true);
 
             int setDuration = settingsManager.getDurationSeconds();
             tvSetTime.setText(getString(R.string.format_set_time, setDuration));
