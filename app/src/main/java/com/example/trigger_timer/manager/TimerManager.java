@@ -37,8 +37,12 @@ public class TimerManager {
     private int remainingSeconds = 30;
 
     private TimerManager(Context context) {
-        this.appContext = context.getApplicationContext();
-        this.totalSeconds = SettingsManager.getInstance(appContext).getDurationSeconds();
+        this.appContext = context != null ? context.getApplicationContext() : null;
+        if (this.appContext != null) {
+            this.totalSeconds = SettingsManager.getInstance(appContext).getDurationSeconds();
+        } else {
+            this.totalSeconds = 30;
+        }
         this.remainingSeconds = totalSeconds;
     }
 
@@ -114,16 +118,24 @@ public class TimerManager {
                     }
                 });
 
-                // Play feedback; when done, it transitions state back to IDLE
-                AudioFeedbackManager.getInstance(appContext).playTimerCompletionFeedback(() -> {
+                if (appContext != null) {
+                    AudioFeedbackManager.getInstance(appContext).playTimerCompletionFeedback(() -> {
+                        synchronized (TimerManager.this) {
+                            if (currentState == TimerState.FINISHING) {
+                                setState(TimerState.IDLE);
+                                remainingSeconds = totalSeconds;
+                                Log.d(TAG, "Audio feedback finished -> Transitioned to IDLE");
+                            }
+                        }
+                    });
+                } else {
                     synchronized (TimerManager.this) {
                         if (currentState == TimerState.FINISHING) {
                             setState(TimerState.IDLE);
                             remainingSeconds = totalSeconds;
-                            Log.d(TAG, "Audio feedback finished -> Transitioned to IDLE");
                         }
                     }
-                });
+                }
             }
         };
 
@@ -149,9 +161,89 @@ public class TimerManager {
         });
     }
 
+    public synchronized void restart() {
+        restart(this.totalSeconds);
+    }
+
+    public synchronized void restart(int seconds) {
+        if (seconds <= 0) {
+            seconds = (appContext != null) ? SettingsManager.getInstance(appContext).getDurationSeconds() : 30;
+        }
+        cancelInternal();
+        TimerState previousState = currentState;
+        this.totalSeconds = seconds;
+        this.remainingSeconds = seconds;
+
+        if (previousState == TimerState.RUNNING) {
+            setState(TimerState.RUNNING);
+            Log.d(TAG, "Restarting running timer: " + totalSeconds + "s");
+
+            mainHandler.post(() -> {
+                for (TimerListener l : listeners) {
+                    l.onTimerStarted(totalSeconds);
+                    l.onTimerTick(remainingSeconds, totalSeconds);
+                }
+            });
+
+            long millisInFuture = (long) seconds * 1000L;
+            countDownTimer = new CountDownTimer(millisInFuture, 1000L) {
+                @Override
+                public void onTick(long millisUntilFinished) {
+                    int secs = (int) Math.round((double) millisUntilFinished / 1000.0);
+                    remainingSeconds = Math.max(0, secs);
+                    mainHandler.post(() -> {
+                        for (TimerListener l : listeners) {
+                            l.onTimerTick(remainingSeconds, totalSeconds);
+                        }
+                    });
+                }
+
+                @Override
+                public void onFinish() {
+                    synchronized (TimerManager.this) {
+                        remainingSeconds = 0;
+                        setState(TimerState.FINISHING);
+                    }
+                    Log.d(TAG, "Timer reached 0:00 -> Transitioned to FINISHING");
+
+                    mainHandler.post(() -> {
+                        for (TimerListener l : listeners) {
+                            l.onTimerTick(0, totalSeconds);
+                            l.onTimerFinished();
+                        }
+                    });
+
+                    AudioFeedbackManager.getInstance(appContext).playTimerCompletionFeedback(() -> {
+                        synchronized (TimerManager.this) {
+                            if (currentState == TimerState.FINISHING) {
+                                setState(TimerState.IDLE);
+                                remainingSeconds = totalSeconds;
+                                Log.d(TAG, "Audio feedback finished -> Transitioned to IDLE");
+                            }
+                        }
+                    });
+                }
+            };
+            countDownTimer.start();
+        } else {
+            if (previousState == TimerState.FINISHING) {
+                setState(TimerState.STOPPED);
+            } else {
+                setState(previousState);
+            }
+            Log.d(TAG, "Restarted timer in non-running state (" + currentState + "), remaining set to: " + remainingSeconds + "s");
+            mainHandler.post(() -> {
+                for (TimerListener l : listeners) {
+                    l.onTimerTick(remainingSeconds, totalSeconds);
+                    l.onTimerStopped(remainingSeconds);
+                }
+            });
+        }
+    }
+
     public synchronized void reset() {
         cancelInternal();
-        this.totalSeconds = SettingsManager.getInstance(appContext).getDurationSeconds();
+        this.totalSeconds = (appContext != null) ? SettingsManager.getInstance(appContext).getDurationSeconds() : 30;
         this.remainingSeconds = totalSeconds;
         setState(TimerState.IDLE);
         mainHandler.post(() -> {
@@ -162,7 +254,9 @@ public class TimerManager {
     }
 
     public synchronized void setDuration(int seconds) {
-        SettingsManager.getInstance(appContext).setDurationSeconds(seconds);
+        if (appContext != null) {
+            SettingsManager.getInstance(appContext).setDurationSeconds(seconds);
+        }
         if (currentState != TimerState.RUNNING && currentState != TimerState.FINISHING) {
             this.totalSeconds = seconds;
             this.remainingSeconds = seconds;

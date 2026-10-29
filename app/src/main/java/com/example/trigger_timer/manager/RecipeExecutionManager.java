@@ -28,13 +28,17 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArrayList<RecipeExecutionListener> listeners = new CopyOnWriteArrayList<>();
 
+    private Runnable pendingAutoAdvanceRunnable = null;
+    private long lastUserActionTime = 0L;
+    private static final long DEBOUNCE_INTERVAL_MS = 300L;
+
     private TrainingRecipe activeRecipe = null;
     private final List<TrainingStep> executionSteps = new ArrayList<>();
     private int currentStepIndex = -1;
     private boolean isRecipeActive = false;
 
     private RecipeExecutionManager(Context context) {
-        this.appContext = context.getApplicationContext();
+        this.appContext = context != null ? context.getApplicationContext() : null;
         TimerManager.getInstance(appContext).addListener(this);
     }
 
@@ -90,6 +94,8 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
             return;
         }
 
+        cancelPendingAutoAdvance();
+        this.lastUserActionTime = 0L;
         this.activeRecipe = recipe;
         this.executionSteps.clear();
         this.executionSteps.addAll(recipe.generateExecutionSteps());
@@ -113,6 +119,8 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
      */
     public synchronized void stopRecipe() {
         if (!isRecipeActive) return;
+        cancelPendingAutoAdvance();
+        this.lastUserActionTime = 0L;
         isRecipeActive = false;
         activeRecipe = null;
         executionSteps.clear();
@@ -120,6 +128,70 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
         TimerManager.getInstance(appContext).stop();
         Log.d(TAG, "Recipe routine stopped.");
         notifyRecipeStopped();
+    }
+
+    public synchronized void resetDebounceForTesting() {
+        this.lastUserActionTime = 0L;
+    }
+
+    private void cancelPendingAutoAdvance() {
+        if (pendingAutoAdvanceRunnable != null) {
+            mainHandler.removeCallbacks(pendingAutoAdvanceRunnable);
+            pendingAutoAdvanceRunnable = null;
+        }
+    }
+
+    /**
+     * Restarts the currently active training step.
+     */
+    public synchronized void restartCurrentStep() {
+        if (!isRecipeActive || activeRecipe == null) {
+            TimerManager.getInstance(appContext).restart();
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (lastUserActionTime > 0 && (now - lastUserActionTime) < DEBOUNCE_INTERVAL_MS) {
+            Log.d(TAG, "Debouncing rapid restart tap");
+            return;
+        }
+        lastUserActionTime = now;
+
+        cancelPendingAutoAdvance();
+
+        TrainingStep current = getCurrentStep();
+        if (current == null) return;
+
+        Log.d(TAG, "Restarting current step: " + current.getTitle() + " (" + current.getType() + ")");
+
+        if (current.getType() == StepType.REST) {
+            int duration = current.getDurationSeconds();
+            TimerManager.getInstance(appContext).restart(duration);
+        } else if (current.getType() == StepType.SET) {
+            notifyStepChanged();
+        }
+    }
+
+    /**
+     * Immediately skips the current step and advances to the next step or completes the recipe.
+     */
+    public synchronized void skipCurrentStep() {
+        if (!isRecipeActive || activeRecipe == null) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (lastUserActionTime > 0 && (now - lastUserActionTime) < DEBOUNCE_INTERVAL_MS) {
+            Log.d(TAG, "Debouncing rapid skip tap");
+            return;
+        }
+        lastUserActionTime = now;
+
+        cancelPendingAutoAdvance();
+        TimerManager.getInstance(appContext).stop();
+
+        Log.d(TAG, "Skipping current step " + currentStepIndex + " of " + executionSteps.size());
+        advanceToNextStep();
     }
 
     /**
@@ -161,6 +233,7 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     public synchronized void advanceToNextStep() {
         if (!isRecipeActive || activeRecipe == null) return;
 
+        cancelPendingAutoAdvance();
         currentStepIndex++;
         if (currentStepIndex >= executionSteps.size()) {
             // Completed entire recipe routine!
@@ -199,8 +272,10 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     @Override
     public void onTimerFinished() {
         // When interval timer reaches 00:00, automatically advance to next step (SET)
-        mainHandler.postDelayed(() -> {
+        cancelPendingAutoAdvance();
+        pendingAutoAdvanceRunnable = () -> {
             synchronized (RecipeExecutionManager.this) {
+                pendingAutoAdvanceRunnable = null;
                 if (isRecipeActive && activeRecipe != null) {
                     TrainingStep current = getCurrentStep();
                     if (current != null && current.getType() == StepType.REST) {
@@ -209,7 +284,8 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
                     }
                 }
             }
-        }, 1200); // Allow completion tone and audio ducking restoration to complete
+        };
+        mainHandler.postDelayed(pendingAutoAdvanceRunnable, 1200); // Allow completion tone and audio ducking restoration to complete
     }
 
     @Override
@@ -219,36 +295,28 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     // Notifications
     // ========================================================
     private void notifyRecipeStarted(TrainingRecipe recipe) {
-        mainHandler.post(() -> {
-            for (RecipeExecutionListener l : listeners) {
-                l.onRecipeStarted(recipe);
-            }
-        });
+        for (RecipeExecutionListener l : listeners) {
+            l.onRecipeStarted(recipe);
+        }
     }
 
     private void notifyStepChanged() {
         TrainingStep current = getCurrentStep();
         TrainingStep next = getNextStep();
-        mainHandler.post(() -> {
-            for (RecipeExecutionListener l : listeners) {
-                l.onRecipeStepChanged(activeRecipe, currentStepIndex, current, next);
-            }
-        });
+        for (RecipeExecutionListener l : listeners) {
+            l.onRecipeStepChanged(activeRecipe, currentStepIndex, current, next);
+        }
     }
 
     private void notifyRecipeCompleted(TrainingRecipe recipe) {
-        mainHandler.post(() -> {
-            for (RecipeExecutionListener l : listeners) {
-                l.onRecipeCompleted(recipe);
-            }
-        });
+        for (RecipeExecutionListener l : listeners) {
+            l.onRecipeCompleted(recipe);
+        }
     }
 
     private void notifyRecipeStopped() {
-        mainHandler.post(() -> {
-            for (RecipeExecutionListener l : listeners) {
-                l.onRecipeStopped();
-            }
-        });
+        for (RecipeExecutionListener l : listeners) {
+            l.onRecipeStopped();
+        }
     }
 }
