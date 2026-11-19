@@ -60,7 +60,8 @@ import java.util.concurrent.Executors;
 public class AiChatActivity extends AppCompatActivity implements
         GeminiChatManager.ChatListener,
         ChatMessageAdapter.OnRecipeProposalActionListener,
-        ChatMessageAdapter.OnMealProposalActionListener {
+        ChatMessageAdapter.OnMealProposalActionListener,
+        ChatMessageAdapter.OnMessageDeleteListener {
 
     private static final String TAG = "AiChatActivity";
 
@@ -224,6 +225,7 @@ public class AiChatActivity extends AppCompatActivity implements
 
     private void setupRecyclerView() {
         chatAdapter = new ChatMessageAdapter(this, this);
+        chatAdapter.setOnMessageDeleteListener(this);
         LinearLayoutManager layoutManager = new LinearLayoutManager(this);
         layoutManager.setStackFromEnd(true);
         rvChatMessages.setLayoutManager(layoutManager);
@@ -698,6 +700,25 @@ public class AiChatActivity extends AppCompatActivity implements
     public void onDiscardMeal(ChatMessage message, MealRecord mealRecord) {
         chatManager.cancelProposedMeal(message);
         Toast.makeText(this, "食事記録候補を閉じました", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onMessageDeleteRequested(ChatMessage message, View anchorView) {
+        if (message == null || message.getSender() == ChatMessage.Sender.SYSTEM) {
+            return;
+        }
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("メッセージの削除")
+                .setMessage("このメッセージを削除しますか？\n（削除されたメッセージは今後のAIとの会話履歴からも除外されます）")
+                .setPositiveButton("削除", (dialog, which) -> {
+                    boolean success = chatManager.deleteMessage(message);
+                    if (success) {
+                        Toast.makeText(this, "メッセージを削除しました", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("キャンセル", null)
+                .show();
     }
 
     @Override

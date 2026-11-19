@@ -8,6 +8,7 @@ import com.example.trigger_timer.ai.FinalizedAiContext;
 import com.example.trigger_timer.ai.GeminiChatManager;
 import com.example.trigger_timer.ai.GeminiClient;
 import com.example.trigger_timer.ai.GeminiPromptBuilder;
+import com.example.trigger_timer.ai.GeminiResponseParser;
 import com.example.trigger_timer.ai.NutritionScope;
 import com.example.trigger_timer.ai.PendingCandidate;
 import com.example.trigger_timer.ai.TokenBudgetBreakdown;
@@ -16,6 +17,7 @@ import com.example.trigger_timer.manager.GeminiKeyManager;
 import com.example.trigger_timer.manager.GeminiModelManager;
 import com.example.trigger_timer.model.ApiKeyEntry;
 import com.example.trigger_timer.model.Exercise;
+import com.example.trigger_timer.model.ExerciseSetConfig;
 import com.example.trigger_timer.model.FoodItem;
 import com.example.trigger_timer.model.MealRecord;
 import com.example.trigger_timer.model.MealType;
@@ -1030,5 +1032,205 @@ public class ChatActionModeUnitTest {
 
         assertEquals("Key 1 should be attempted first on 3.6", "gemini-3.6-flash:raw-key-1", attempts.get(0));
         assertEquals("Key 2 should be attempted on 3.6 before model fallback", "gemini-3.6-flash:raw-key-2", attempts.get(1));
+    }
+
+    // =========================================================================
+    // Test 34: Flexible parser successfully parses Image 2 format (title, sets:3, intervals:[...])
+    // =========================================================================
+    @Test
+    public void test34_flexibleParserHandlesImage2RecipeFormat() {
+        String jsonFromImage2 = "{\n" +
+                "  \"title\": \"胸筋（下部重点）＆三頭筋\",\n" +
+                "  \"description\": \"懸垂機でのディップスで胸筋下部を強力に刺激し、プッシュアップと三頭筋種目を組み合わせた自宅メニュー\",\n" +
+                "  \"exercises\": [\n" +
+                "    {\n" +
+                "      \"name\": \"ディップス（少し前傾）\",\n" +
+                "      \"sets\": 3,\n" +
+                "      \"intervals\": [120, 120, 150]\n" +
+                "    },\n" +
+                "    {\n" +
+                "      \"name\": \"ディフィジット・プッシュアップ\",\n" +
+                "      \"sets\": 3,\n" +
+                "      \"intervals\": [120, 120, 150]\n" +
+                "    },\n" +
+                "    {\n" +
+                "      \"name\": \"ダンベル・フレンチプレス\",\n" +
+                "      \"sets\": 3,\n" +
+                "      \"intervals\": [90, 120, 150]\n" +
+                "    },\n" +
+                "    {\n" +
+                "      \"name\": \"ダンベルキックバック\",\n" +
+                "      \"sets\": 3,\n" +
+                "      \"intervals\": [120, 120, 150]\n" +
+                "    }\n" +
+                "  ]\n" +
+                "}";
+
+        GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(jsonFromImage2);
+        assertNotNull("Parser must not return null for valid JSON", parsed);
+        assertTrue("Parser must recognize recipe format", parsed.hasProposedRecipe());
+
+        TrainingRecipe recipe = parsed.getProposedRecipe();
+        assertNotNull("Proposed recipe must not be null", recipe);
+        assertEquals("Recipe name must be parsed from title", "胸筋（下部重点）＆三頭筋", recipe.getName());
+        assertEquals("Description should match", "懸垂機でのディップスで胸筋下部を強力に刺激し、プッシュアップと三頭筋種目を組み合わせた自宅メニュー", recipe.getDescription());
+        assertEquals("Message text should fallback to description", recipe.getDescription(), parsed.getMessageText());
+
+        List<Exercise> exercises = recipe.getExercises();
+        assertNotNull(exercises);
+        assertEquals("Must parse 4 exercises", 4, exercises.size());
+
+        // Check first exercise
+        Exercise ex1 = exercises.get(0);
+        assertEquals("ディップス（少し前傾）", ex1.getName());
+        assertEquals(3, ex1.getSetCount());
+        List<ExerciseSetConfig> sets1 = ex1.getSets();
+        assertEquals(120, sets1.get(0).getIntervalAfterSeconds());
+        assertEquals(120, sets1.get(1).getIntervalAfterSeconds());
+        assertEquals(150, sets1.get(2).getIntervalAfterSeconds());
+
+        // Check third exercise
+        Exercise ex3 = exercises.get(2);
+        assertEquals("ダンベル・フレンチプレス", ex3.getName());
+        assertEquals(3, ex3.getSetCount());
+        List<ExerciseSetConfig> sets3 = ex3.getSets();
+        assertEquals(90, sets3.get(0).getIntervalAfterSeconds());
+        assertEquals(120, sets3.get(1).getIntervalAfterSeconds());
+        assertEquals(150, sets3.get(2).getIntervalAfterSeconds());
+    }
+
+    // =========================================================================
+    // Test 35: deleteMessage removes message from history and future context
+    // =========================================================================
+    @Test
+    public void test35_deleteMessageRemovesMessageAndExcludesFromHistoryAndContext() {
+        ApiKeyEntry key = createTestKey("k1", "Key 1", "raw1");
+        GeminiKeyManager keyManager = new GeminiKeyManager(Collections.singletonList(key));
+
+        MockGeminiClient mockClient = new MockGeminiClient("返答です");
+        GeminiChatManager manager = new GeminiChatManager(
+                null, null, keyManager, null, null, null, null, null,
+                mockClient, null, contextManager, null
+        );
+        manager.setMainHandler(null);
+        manager.setChatExecutor(Runnable::run);
+
+        ChatMessage msg1 = new ChatMessage(ChatMessage.Sender.USER, "消去対象外のメッセージ1");
+        ChatMessage msg2 = new ChatMessage(ChatMessage.Sender.AI, "消去したいメッセージ2");
+        ChatMessage msg3 = new ChatMessage(ChatMessage.Sender.USER, "消去対象外のメッセージ3");
+
+        manager.addMessageForTesting(msg1);
+        manager.addMessageForTesting(msg2);
+        manager.addMessageForTesting(msg3);
+
+        assertEquals(3, manager.getMessageHistory().size());
+
+        // Delete msg2
+        boolean deleted = manager.deleteMessage(msg2);
+        assertTrue("deleteMessage should return true when message exists", deleted);
+        assertEquals("History size must be 2 after deletion", 2, manager.getMessageHistory().size());
+        assertFalse("Deleted message must not exist in history", manager.getMessageHistory().contains(msg2));
+        assertEquals(msg1.getId(), manager.getMessageHistory().get(0).getId());
+        assertEquals(msg3.getId(), manager.getMessageHistory().get(1).getId());
+
+        // Verify context generation excludes deleted message
+        FinalizedAiContext context = contextManager.buildFinalizedContext(
+                "システム指示",
+                manager.getMessageHistory(),
+                "新しいユーザー発言",
+                ContextScope.NONE,
+                null,
+                NutritionScope.NONE,
+                null,
+                null,
+                ChatActionMode.OFF
+        );
+        for (ChatMessage cMsg : context.getBudgetedMessages()) {
+            assertFalse("Context must not contain deleted message text",
+                    cMsg.getText().contains("消去したいメッセージ2"));
+        }
+    }
+
+    // =========================================================================
+    // Test 36: deleteMessage clears activeCandidate if message matched candidate
+    // =========================================================================
+    @Test
+    public void test36_deleteMessageClearsActiveCandidateIfMatched() {
+        ApiKeyEntry key = createTestKey("k1", "Key 1", "raw1");
+        GeminiKeyManager keyManager = new GeminiKeyManager(Collections.singletonList(key));
+
+        MockGeminiClient mockClient = new MockGeminiClient(createSampleRecipeJson());
+        GeminiChatManager manager = new GeminiChatManager(
+                null, null, keyManager, null, null, null, null, null,
+                mockClient, null, contextManager, null
+        );
+        manager.setMainHandler(null);
+        manager.setChatExecutor(Runnable::run);
+
+        // Send in TRAINING_MENU mode to create active candidate
+        manager.setChatActionMode(ChatActionMode.TRAINING_MENU);
+        manager.sendMessage("胸筋下部のメニューを作成して");
+
+        assertNotNull("Active candidate must be set", manager.getActiveCandidate());
+        ChatMessage aiProposalMsg = manager.getMessageHistory().get(manager.getMessageHistory().size() - 1);
+        assertTrue("AI message must have proposed recipe", aiProposalMsg.hasProposedRecipe());
+
+        // Delete AI proposal message
+        boolean deleted = manager.deleteMessage(aiProposalMsg);
+        assertTrue("deleteMessage should succeed", deleted);
+        assertNull("Active candidate must be cleared after deleting its message", manager.getActiveCandidate());
+    }
+
+    // =========================================================================
+    // Test 37: extractCleanContextText sanitizes raw JSON AI messages
+    // =========================================================================
+    @Test
+    public void test37_extractCleanContextTextSanitizesRawJsonAiMessage() {
+        String rawJson = "{\n" +
+                "  \"title\": \"胸筋（下部重点）＆三頭筋\",\n" +
+                "  \"description\": \"懸垂機でのディップスで胸筋下部を刺激するメニュー\",\n" +
+                "  \"exercises\": []\n" +
+                "}";
+
+        ChatMessage rawJsonMsg = new ChatMessage(ChatMessage.Sender.AI, rawJson);
+        String cleanText = ConversationContextManager.extractCleanContextText(rawJsonMsg);
+
+        assertFalse("Clean text must not contain raw JSON braces", cleanText.contains("{") || cleanText.contains("}"));
+        assertTrue("Clean text should extract description", cleanText.contains("懸垂機でのディップスで胸筋下部を刺激するメニュー"));
+    }
+
+    // =========================================================================
+    // Test 38: TRAINING_MENU mode prioritizes recipe generation for any prompt
+    // =========================================================================
+    @Test
+    public void test38_trainingMenuModePrioritizesRecipeCardGeneration() {
+        ApiKeyEntry key = createTestKey("k1", "Key 1", "raw1");
+        GeminiKeyManager keyManager = new GeminiKeyManager(Collections.singletonList(key));
+
+        String jsonRecipe = "{\n" +
+                "  \"title\": \"胸筋（下部重点）＆三頭筋\",\n" +
+                "  \"description\": \"懸垂機でのディップス自宅メニュー\",\n" +
+                "  \"exercises\": [\n" +
+                "    { \"name\": \"ディップス\", \"sets\": 3, \"intervals\": [120, 120, 150] }\n" +
+                "  ]\n" +
+                "}";
+
+        MockGeminiClient mockClient = new MockGeminiClient(jsonRecipe);
+        GeminiChatManager manager = new GeminiChatManager(
+                null, null, keyManager, null, null, null, null, null,
+                mockClient, null, contextManager, null
+        );
+        manager.setMainHandler(null);
+        manager.setChatExecutor(Runnable::run);
+
+        manager.setChatActionMode(ChatActionMode.TRAINING_MENU);
+
+        // User says "現在のメニューです。" which previously failed keyword check
+        manager.sendMessage("現在のメニューです。");
+
+        assertNotNull("TRAINING_MENU mode must create active candidate even for non-keyword phrases",
+                manager.getActiveCandidate());
+        assertEquals(PendingCandidate.Type.RECIPE, manager.getActiveCandidate().getType());
+        assertEquals("胸筋（下部重点）＆三頭筋", manager.getActiveCandidate().getRecipe().getName());
     }
 }

@@ -587,10 +587,16 @@ public class GeminiChatManager {
         String clarifyText = null;
 
         if (!isCandidateMod && (activeCandidate == null || !activeCandidate.isModifiable())) {
-            if (sendMode == ChatActionMode.TRAINING_MENU && GeminiPromptBuilder.isRecipeModificationRequest(cleanText)) {
+            if (sendMode == ChatActionMode.TRAINING_MENU
+                    && GeminiPromptBuilder.isRecipeModificationRequest(cleanText)
+                    && !GeminiPromptBuilder.isRecipeCreationRequest(cleanText)
+                    && contextScope == ContextScope.NONE) {
                 shouldClarifyModification = true;
                 clarifyText = "どのトレーニング種目やメニューの修正でしょうか？ご希望の種目名やメニューを教えていただければ、新しくレシピを作成します。";
-            } else if (sendMode == ChatActionMode.MEAL && GeminiPromptBuilder.isMealModificationRequest(cleanText)) {
+            } else if (sendMode == ChatActionMode.MEAL
+                    && GeminiPromptBuilder.isMealModificationRequest(cleanText)
+                    && !GeminiPromptBuilder.isMealLogRequest(cleanText)
+                    && getRecentUnsavedProposedMeal() == null) {
                 shouldClarifyModification = true;
                 clarifyText = "どの食事記録の修正でしょうか？食品名や食べた分量を教えていただければ、新しく食事記録の候補を作成します。";
             }
@@ -743,31 +749,23 @@ public class GeminiChatManager {
                 } else {
                     if (activeActionMode == ChatActionMode.MEAL) {
                         isRecipeRequest = false;
+                        isMealLog = true;
                         ChatMessage recentProposedMeal = getRecentUnsavedProposedMeal();
                         boolean isMealMod = (recentProposedMeal != null && GeminiPromptBuilder.isMealModificationRequest(cleanText));
-                        isMealLog = GeminiPromptBuilder.isMealLogRequest(cleanText) || isMealMod;
 
-                        if (isMealLog) {
-                            String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
-                            String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
-                            systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
-                                    cleanText,
-                                    isMealMod && recentProposedMeal != null ? recentProposedMeal.getProposedMealRecord() : null,
-                                    todayDate,
-                                    todayTime
-                            );
-                        } else {
-                            systemInstruction = GeminiPromptBuilder.buildSystemInstruction(ChatActionMode.MEAL, activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
-                        }
+                        String todayDate = com.example.trigger_timer.model.MealRecord.formatDateString(System.currentTimeMillis());
+                        String todayTime = com.example.trigger_timer.model.MealRecord.formatTimeString(System.currentTimeMillis());
+                        systemInstruction = GeminiPromptBuilder.buildNaturalLanguageMealPrompt(
+                                cleanText,
+                                isMealMod && recentProposedMeal != null ? recentProposedMeal.getProposedMealRecord() : null,
+                                todayDate,
+                                todayTime
+                        );
                     } else if (activeActionMode == ChatActionMode.TRAINING_MENU) {
                         isMealLog = false;
-                        isRecipeRequest = GeminiPromptBuilder.isRecipeCreationRequest(cleanText);
+                        isRecipeRequest = true;
 
-                        if (isRecipeRequest) {
-                            systemInstruction = GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memory);
-                        } else {
-                            systemInstruction = GeminiPromptBuilder.buildSystemInstruction(ChatActionMode.TRAINING_MENU, activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
-                        }
+                        systemInstruction = GeminiPromptBuilder.buildRecipeGenerationInstruction(activeScope, targetRecipe, memory);
                     } else {
                         // OFF Mode: Normal conversation only, no proactive candidate generation
                         isRecipeRequest = false;
@@ -1030,6 +1028,51 @@ public class GeminiChatManager {
     }
 
     /**
+     * Deletes a specific message from history, active candidate (if matched), and persistence.
+     * Excludes it permanently from future conversation context.
+     * @return true if message was found and deleted, false otherwise
+     */
+    public synchronized boolean deleteMessage(ChatMessage message) {
+        if (message == null) return false;
+        return deleteMessageById(message.getId());
+    }
+
+    public synchronized boolean deleteMessageById(String messageId) {
+        if (messageId == null) return false;
+
+        boolean removed = false;
+        java.util.Iterator<ChatMessage> iterator = messageHistory.iterator();
+        while (iterator.hasNext()) {
+            ChatMessage msg = iterator.next();
+            if (msg != null && messageId.equals(msg.getId())) {
+                iterator.remove();
+                removed = true;
+                break;
+            }
+        }
+
+        if (removed) {
+            // If the deleted message was the active candidate, clear it
+            if (activeCandidate != null && (messageId.equals(activeCandidate.getMessageId())
+                    || messageId.equals(activeCandidate.getId()))) {
+                activeCandidate = null;
+            }
+
+            if (messageHistory.isEmpty()) {
+                initWelcomeMessage();
+            }
+
+            if (historyRepository != null) {
+                historyRepository.saveHistory(messageHistory);
+            }
+
+            notifyHistoryReload();
+        }
+
+        return removed;
+    }
+
+    /**
      * Clears complete history, memory, and context state.
      * Ensures no stale context is sent to Gemini after reset.
      */
@@ -1142,6 +1185,16 @@ public class GeminiChatManager {
                                         parsed.getProposedMealRecord()
                                 );
                                 PendingCandidate newCandidate = new PendingCandidate(aiMessage.getId(), parsed.getProposedMealRecord());
+                                activeCandidate = newCandidate;
+                                aiMessage.setCandidateId(newCandidate.getId());
+                                aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
+                            } else if (parsed.hasProposedRecipe() && photoMode == ChatActionMode.TRAINING_MENU) {
+                                aiMessage = new ChatMessage(
+                                        ChatMessage.Sender.AI,
+                                        parsed.getMessageText().isEmpty() ? "画像からトレーニングメニューを作成しました。" : parsed.getMessageText(),
+                                        parsed.getProposedRecipe()
+                                );
+                                PendingCandidate newCandidate = new PendingCandidate(aiMessage.getId(), parsed.getProposedRecipe());
                                 activeCandidate = newCandidate;
                                 aiMessage.setCandidateId(newCandidate.getId());
                                 aiMessage.setCandidateState(PendingCandidate.State.DRAFT);

@@ -45,9 +45,14 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         void onDiscardMeal(ChatMessage message, MealRecord mealRecord);
     }
 
+    public interface OnMessageDeleteListener {
+        void onMessageDeleteRequested(ChatMessage message, View anchorView);
+    }
+
     private final List<ChatMessage> messages = new ArrayList<>();
     private final OnRecipeProposalActionListener recipeActionListener;
     private OnMealProposalActionListener mealActionListener;
+    private OnMessageDeleteListener deleteListener;
 
     public ChatMessageAdapter(OnRecipeProposalActionListener listener) {
         this(listener, null);
@@ -60,6 +65,10 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
 
     public void setOnMealProposalActionListener(OnMealProposalActionListener listener) {
         this.mealActionListener = listener;
+    }
+
+    public void setOnMessageDeleteListener(OnMessageDeleteListener listener) {
+        this.deleteListener = listener;
     }
 
     public void setMessages(List<ChatMessage> newMessages) {
@@ -109,6 +118,38 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
     @Override
     public void onBindViewHolder(@NonNull MessageViewHolder holder, int position) {
         ChatMessage msg = messages.get(position);
+
+        // Setup delete action listeners (menu button click and long click with haptic feedback)
+        if (msg.getSender() != ChatMessage.Sender.SYSTEM) {
+            View.OnClickListener menuClickListener = v -> {
+                if (deleteListener != null) {
+                    deleteListener.onMessageDeleteRequested(msg, v);
+                }
+            };
+            View.OnLongClickListener longClickListener = v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                if (deleteListener != null) {
+                    deleteListener.onMessageDeleteRequested(msg, v);
+                    return true;
+                }
+                return false;
+            };
+
+            holder.btnAiMessageMenu.setOnClickListener(menuClickListener);
+            holder.btnUserMessageMenu.setOnClickListener(menuClickListener);
+
+            holder.itemView.setOnLongClickListener(longClickListener);
+            holder.layoutAiMessage.setOnLongClickListener(longClickListener);
+            holder.tvAiMessageText.setOnLongClickListener(longClickListener);
+            holder.layoutUserMessage.setOnLongClickListener(longClickListener);
+            holder.tvUserMessageText.setOnLongClickListener(longClickListener);
+        } else {
+            holder.itemView.setOnLongClickListener(null);
+            holder.layoutAiMessage.setOnLongClickListener(null);
+            holder.tvAiMessageText.setOnLongClickListener(null);
+            holder.layoutUserMessage.setOnLongClickListener(null);
+            holder.tvUserMessageText.setOnLongClickListener(null);
+        }
 
         holder.layoutAiMessage.setVisibility(View.GONE);
         holder.layoutUserMessage.setVisibility(View.GONE);
@@ -311,6 +352,7 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
     static class MessageViewHolder extends RecyclerView.ViewHolder {
         final LinearLayout layoutAiMessage;
         final TextView tvAiMessageText;
+        final ImageView btnAiMessageMenu;
         final CardView layoutProposedRecipeCard;
         final TextView tvRecipeCardTitle;
         final TextView tvCardAddedBadge;
@@ -335,6 +377,7 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         final LinearLayout layoutUserMessage;
         final TextView tvUserMessageText;
         final ImageView ivUserAttachedPhoto;
+        final ImageView btnUserMessageMenu;
 
         final LinearLayout layoutSystemMessage;
         final TextView tvSystemMessageText;
@@ -344,6 +387,7 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
             super(itemView);
             layoutAiMessage = itemView.findViewById(R.id.layoutAiMessage);
             tvAiMessageText = itemView.findViewById(R.id.tvAiMessageText);
+            btnAiMessageMenu = itemView.findViewById(R.id.btnAiMessageMenu);
             layoutProposedRecipeCard = itemView.findViewById(R.id.layoutProposedRecipeCard);
             tvRecipeCardTitle = itemView.findViewById(R.id.tvRecipeCardTitle);
             tvCardAddedBadge = itemView.findViewById(R.id.tvCardAddedBadge);
@@ -368,6 +412,7 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
             layoutUserMessage = itemView.findViewById(R.id.layoutUserMessage);
             tvUserMessageText = itemView.findViewById(R.id.tvUserMessageText);
             ivUserAttachedPhoto = itemView.findViewById(R.id.ivUserAttachedPhoto);
+            btnUserMessageMenu = itemView.findViewById(R.id.btnUserMessageMenu);
 
             layoutSystemMessage = itemView.findViewById(R.id.layoutSystemMessage);
             tvSystemMessageText = itemView.findViewById(R.id.tvSystemMessageText);

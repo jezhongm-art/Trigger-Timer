@@ -123,30 +123,59 @@ public class GeminiResponseParser {
             String message = root.optString("message", root.optString("reply", ""));
 
             // 1. Meal record structure check
-            if (ParsedResponse.ACTION_ANALYZE_MEAL.equals(action) || root.has("meal") || (root.has("foodItems") && root.has("calories"))) {
+            boolean isMealAction = ParsedResponse.ACTION_ANALYZE_MEAL.equals(action) || "create_meal".equals(action) || "meal_record".equals(action);
+            boolean hasMealDirectFields = root.has("meal") || root.has("foodItems") || root.has("foods") || (root.has("name") && root.has("calories"));
+
+            if (isMealAction || hasMealDirectFields) {
                 if (root.has("meal") && !root.isNull("meal")) {
                     JSONObject mealJson = root.optJSONObject("meal");
                     if (mealJson != null) {
                         com.example.trigger_timer.model.MealRecord meal = parseMealJson(mealJson);
                         if (meal != null) {
-                            return new ParsedResponse(ParsedResponse.ACTION_ANALYZE_MEAL, message, null, meal, null);
+                            String finalMessage = message;
+                            if (finalMessage.isEmpty()) {
+                                finalMessage = "食事記録候補を生成しました。内容を確認し、カレンダーへ追加できます。";
+                            }
+                            return new ParsedResponse(ParsedResponse.ACTION_ANALYZE_MEAL, finalMessage, null, meal, null);
                         }
                     }
-                } else if (!root.has("meal") && (root.has("foodItems") || root.has("calories"))) {
+                } else if (!root.has("meal") && (root.has("foodItems") || root.has("foods") || root.has("calories"))) {
                     com.example.trigger_timer.model.MealRecord meal = parseMealJson(root);
                     if (meal != null) {
-                        return new ParsedResponse(ParsedResponse.ACTION_ANALYZE_MEAL, message, null, meal, null);
+                        String finalMessage = message;
+                        if (finalMessage.isEmpty()) {
+                            finalMessage = "食事記録候補を生成しました。内容を確認し、カレンダーへ追加できます。";
+                        }
+                        return new ParsedResponse(ParsedResponse.ACTION_ANALYZE_MEAL, finalMessage, null, meal, null);
                     }
                 }
             }
 
             // 2. Recipe structure check
-            if (ParsedResponse.ACTION_CREATE_RECIPE.equals(action) || root.has("recipe") || (root.has("exercises") && root.has("name"))) {
-                JSONObject recipeJson = root.has("recipe") ? root.getJSONObject("recipe") : root;
+            boolean isRecipeAction = ParsedResponse.ACTION_CREATE_RECIPE.equals(action) || root.has("recipe");
+            boolean hasRecipeName = root.has("name") || root.has("title") || root.has("recipeName") || root.has("workoutTitle");
+            boolean hasDirectExercises = root.has("exercises");
+
+            if (isRecipeAction || (hasDirectExercises && (hasRecipeName || root.has("description")))) {
+                JSONObject recipeJson = root;
+                if (root.has("recipe") && !root.isNull("recipe")) {
+                    JSONObject nested = root.optJSONObject("recipe");
+                    if (nested != null) {
+                        recipeJson = nested;
+                    }
+                }
+
                 TrainingRecipe recipe = parseRecipeJson(recipeJson);
                 RecipeGenerationValidator.ValidationResult valResult = RecipeGenerationValidator.validate(recipe);
                 if (valResult.isValid()) {
-                    return new ParsedResponse(ParsedResponse.ACTION_CREATE_RECIPE, message, recipe, null);
+                    String finalMessage = message;
+                    if (finalMessage.isEmpty()) {
+                        finalMessage = root.optString("description", recipe.getDescription());
+                    }
+                    if (finalMessage.isEmpty()) {
+                        finalMessage = "「" + recipe.getName() + "」のトレーニングメニューを作成しました。内容を確認してレシピに追加できます。";
+                    }
+                    return new ParsedResponse(ParsedResponse.ACTION_CREATE_RECIPE, finalMessage, recipe, null);
                 } else {
                     Log.w(TAG, "AI generated recipe validation failed: " + valResult.getErrorMessage());
                     return new ParsedResponse(ParsedResponse.ACTION_CREATE_RECIPE, message, null, valResult.getErrorMessage());
@@ -165,12 +194,17 @@ public class GeminiResponseParser {
 
     private static com.example.trigger_timer.model.MealRecord parseMealJson(JSONObject obj) {
         try {
-            String name = obj.optString("name", "食事");
+            String name = obj.optString("name", "");
+            if (name.isEmpty()) name = obj.optString("title", "");
+            if (name.isEmpty()) name = obj.optString("mealName", "食事");
+
             String typeStr = obj.optString("mealType", obj.optString("meal_type", "OTHER"));
             com.example.trigger_timer.model.MealType mealType = com.example.trigger_timer.model.MealType.fromString(typeStr);
             String note = obj.optString("note", "");
 
-            Double calories = obj.has("calories") && !obj.isNull("calories") ? obj.optDouble("calories") : null;
+            Double calories = obj.has("calories") && !obj.isNull("calories") ? obj.optDouble("calories")
+                    : (obj.has("calorie") && !obj.isNull("calorie") ? obj.optDouble("calorie")
+                    : (obj.has("kcal") && !obj.isNull("kcal") ? obj.optDouble("kcal") : null));
             Double protein = obj.has("protein") && !obj.isNull("protein") ? obj.optDouble("protein") : null;
             Double fat = obj.has("fat") && !obj.isNull("fat") ? obj.optDouble("fat") : null;
             Double carbs = obj.has("carbohydrates") && !obj.isNull("carbohydrates") ? obj.optDouble("carbohydrates")
@@ -212,9 +246,14 @@ public class GeminiResponseParser {
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject itemObj = arr.getJSONObject(i);
-                    String itemName = itemObj.optString("name", "食品");
+                    String itemName = itemObj.optString("name", "");
+                    if (itemName.isEmpty()) itemName = itemObj.optString("title", "");
+                    if (itemName.isEmpty()) itemName = itemObj.optString("food", "食品");
+
                     String portion = itemObj.optString("portion", "");
-                    Double itemCal = itemObj.has("calories") && !itemObj.isNull("calories") ? itemObj.optDouble("calories") : null;
+                    Double itemCal = itemObj.has("calories") && !itemObj.isNull("calories") ? itemObj.optDouble("calories")
+                            : (itemObj.has("calorie") && !itemObj.isNull("calorie") ? itemObj.optDouble("calorie")
+                            : (itemObj.has("kcal") && !itemObj.isNull("kcal") ? itemObj.optDouble("kcal") : null));
                     Double itemP = itemObj.has("protein") && !itemObj.isNull("protein") ? itemObj.optDouble("protein") : null;
                     Double itemF = itemObj.has("fat") && !itemObj.isNull("fat") ? itemObj.optDouble("fat") : null;
                     Double itemC = itemObj.has("carbohydrates") && !itemObj.isNull("carbohydrates") ? itemObj.optDouble("carbohydrates")
@@ -237,35 +276,72 @@ public class GeminiResponseParser {
 
     private static TrainingRecipe parseRecipeJson(JSONObject obj) throws Exception {
         TrainingRecipe recipe = new TrainingRecipe();
-        recipe.setName(obj.optString("name", "新規レシピ"));
-        recipe.setDescription(obj.optString("description", "AI生成トレーニングレシピ"));
+        String recipeName = obj.optString("name", "");
+        if (recipeName.isEmpty()) recipeName = obj.optString("title", "");
+        if (recipeName.isEmpty()) recipeName = obj.optString("recipeName", "");
+        if (recipeName.isEmpty()) recipeName = obj.optString("workoutTitle", "新規レシピ");
+        recipe.setName(recipeName);
+
+        String description = obj.optString("description", "");
+        if (description.isEmpty()) description = obj.optString("message", "AI生成トレーニングレシピ");
+        recipe.setDescription(description);
 
         List<Exercise> exercises = new ArrayList<>();
+        JSONArray exArr = null;
         if (obj.has("exercises")) {
-            JSONArray exArr = obj.getJSONArray("exercises");
+            exArr = obj.optJSONArray("exercises");
+        } else if (obj.has("menu")) {
+            exArr = obj.optJSONArray("menu");
+        } else if (obj.has("workout")) {
+            exArr = obj.optJSONArray("workout");
+        }
+
+        if (exArr != null) {
             for (int i = 0; i < exArr.length(); i++) {
-                JSONObject exObj = exArr.getJSONObject(i);
-                String exName = exObj.optString("name", "種目 " + (i + 1));
+                JSONObject exObj = exArr.optJSONObject(i);
+                if (exObj == null) continue;
+
+                String exName = exObj.optString("name", "");
+                if (exName.isEmpty()) exName = exObj.optString("title", "種目 " + (i + 1));
 
                 List<ExerciseSetConfig> setConfigs = new ArrayList<>();
-                if (exObj.has("sets")) {
-                    JSONArray setArr = exObj.getJSONArray("sets");
-                    for (int s = 0; s < setArr.length(); s++) {
-                        JSONObject sObj = setArr.getJSONObject(s);
-                        int setNum = sObj.optInt("setNumber", s + 1);
-                        int intervalSec = sObj.optInt("intervalAfterSeconds", 90);
-                        setConfigs.add(new ExerciseSetConfig(setNum, intervalSec));
+
+                JSONArray setsArray = exObj.optJSONArray("sets");
+                if (setsArray != null) {
+                    for (int s = 0; s < setsArray.length(); s++) {
+                        Object setItem = setsArray.get(s);
+                        if (setItem instanceof JSONObject) {
+                            JSONObject sObj = (JSONObject) setItem;
+                            int setNum = sObj.optInt("setNumber", s + 1);
+                            int intervalSec = sObj.optInt("intervalAfterSeconds", sObj.optInt("interval", sObj.optInt("rest", 90)));
+                            setConfigs.add(new ExerciseSetConfig(setNum, intervalSec));
+                        } else if (setItem instanceof Number) {
+                            int intervalSec = ((Number) setItem).intValue();
+                            setConfigs.add(new ExerciseSetConfig(s + 1, intervalSec));
+                        }
                     }
                 } else {
-                    int setCount = exObj.optInt("setCount", 3);
-                    int intervalSec = exObj.optInt("intervalAfterSeconds", 90);
+                    int setCount = exObj.optInt("sets", exObj.optInt("setCount", 3));
+                    if (setCount <= 0) setCount = 3;
+
+                    JSONArray intervalsArr = exObj.optJSONArray("intervals");
+                    if (intervalsArr == null) intervalsArr = exObj.optJSONArray("intervalList");
+
+                    int defaultInterval = exObj.optInt("intervalAfterSeconds", exObj.optInt("interval", exObj.optInt("rest", 90)));
+
                     for (int s = 1; s <= setCount; s++) {
+                        int intervalSec = defaultInterval;
+                        if (intervalsArr != null && s - 1 < intervalsArr.length()) {
+                            intervalSec = intervalsArr.optInt(s - 1, defaultInterval);
+                        }
                         setConfigs.add(new ExerciseSetConfig(s, intervalSec));
                     }
                 }
 
-                Exercise ex = new Exercise(exName, setConfigs);
-                exercises.add(ex);
+                if (!setConfigs.isEmpty()) {
+                    Exercise ex = new Exercise(exName, setConfigs);
+                    exercises.add(ex);
+                }
             }
         }
         recipe.setExercises(exercises);

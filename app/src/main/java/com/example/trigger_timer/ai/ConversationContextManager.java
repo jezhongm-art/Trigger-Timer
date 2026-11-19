@@ -555,6 +555,12 @@ public class ConversationContextManager {
                     if (message.isEmpty()) message = json.optString("reply", "");
                     if (message.isEmpty()) message = json.optString("text", "");
                     if (message.isEmpty()) message = json.optString("description", "");
+                    if (message.isEmpty()) {
+                        String title = json.optString("name", json.optString("title", ""));
+                        if (!title.isEmpty()) {
+                            message = "「" + title + "」を作成しました。";
+                        }
+                    }
                     if (!message.isEmpty()) {
                         return message;
                     }
