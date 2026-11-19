@@ -52,9 +52,10 @@ public class TimerExecutionUnitTest {
         assertTrue(timerManager.isRunning());
         assertEquals(60, timerManager.getRemainingSeconds());
 
-        // Restart standalone timer
+        // Restart standalone timer -> sets to initial seconds and pauses (STOPPED / waiting for start)
         timerManager.restart();
-        assertTrue(timerManager.isRunning());
+        assertFalse(timerManager.isRunning());
+        assertEquals(TimerManager.TimerState.STOPPED, timerManager.getState());
         assertEquals(60, timerManager.getRemainingSeconds());
     }
 
@@ -108,21 +109,27 @@ public class TimerExecutionUnitTest {
         TrainingRecipe recipe = createSampleRecipe();
         recipeExecutionManager.startRecipe(recipe);
 
-        // Step 0: SET
+        // Step 0: SET 1
         assertEquals(0, recipeExecutionManager.getCurrentStepIndex());
         assertEquals(StepType.SET, recipeExecutionManager.getCurrentStep().getType());
 
-        // Skip SET -> Should advance to Step 1: REST
-        recipeExecutionManager.resetDebounceForTesting();
-        recipeExecutionManager.skipCurrentStep();
-        assertEquals(1, recipeExecutionManager.getCurrentStepIndex());
-        assertEquals(StepType.REST, recipeExecutionManager.getCurrentStep().getType());
-
-        // Skip REST -> Should advance to Step 2: SET
+        // Skip in SET -> Skips SET 1 and subsequent REST 1, advancing directly to Step 2: SET 2
         recipeExecutionManager.resetDebounceForTesting();
         recipeExecutionManager.skipCurrentStep();
         assertEquals(2, recipeExecutionManager.getCurrentStepIndex());
         assertEquals(StepType.SET, recipeExecutionManager.getCurrentStep().getType());
+
+        // Advance to Step 3: REST 2
+        recipeExecutionManager.resetDebounceForTesting();
+        recipeExecutionManager.advanceToNextStep();
+        assertEquals(3, recipeExecutionManager.getCurrentStepIndex());
+        assertEquals(StepType.REST, recipeExecutionManager.getCurrentStep().getType());
+
+        // Skip in REST 2 -> Final step skipped, recipe completed
+        recipeExecutionManager.resetDebounceForTesting();
+        recipeExecutionManager.skipCurrentStep();
+        assertFalse(recipeExecutionManager.isRecipeActive());
+        assertNull(recipeExecutionManager.getCurrentStep());
     }
 
     @Test
@@ -151,20 +158,12 @@ public class TimerExecutionUnitTest {
             public void onRecipeStopped() {}
         });
 
-        // Skip step 0 (SET 1) -> index 1
+        // Skip step 0 (SET 1) -> jumps directly to step 2 (SET 2)
         recipeExecutionManager.resetDebounceForTesting();
         recipeExecutionManager.skipCurrentStep();
+        assertEquals(2, recipeExecutionManager.getCurrentStepIndex());
 
-        // Skip step 1 (REST 1) -> index 2
-        recipeExecutionManager.resetDebounceForTesting();
-        recipeExecutionManager.skipCurrentStep();
-
-        // Skip step 2 (SET 2) -> index 3
-        recipeExecutionManager.resetDebounceForTesting();
-        recipeExecutionManager.skipCurrentStep();
-        assertEquals(3, recipeExecutionManager.getCurrentStepIndex());
-
-        // Skip final step (REST 2)
+        // Skip step 2 (final SET 2) -> completes session cleanly
         recipeExecutionManager.resetDebounceForTesting();
         recipeExecutionManager.skipCurrentStep();
 

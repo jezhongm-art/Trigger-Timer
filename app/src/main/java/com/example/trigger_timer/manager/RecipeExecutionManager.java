@@ -167,13 +167,14 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
         if (current.getType() == StepType.REST) {
             int duration = current.getDurationSeconds();
             TimerManager.getInstance(appContext).restart(duration);
-        } else if (current.getType() == StepType.SET) {
             notifyStepChanged();
         }
     }
 
     /**
      * Immediately skips the current step and advances to the next step or completes the recipe.
+     * - In REST: skips the interval and directly enters the next SET.
+     * - In SET: skips the current set AND its subsequent REST interval, jumping directly to the next SET.
      */
     public synchronized void skipCurrentStep() {
         if (!isRecipeActive || activeRecipe == null) {
@@ -190,8 +191,39 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
         cancelPendingAutoAdvance();
         TimerManager.getInstance(appContext).stop();
 
-        Log.d(TAG, "Skipping current step " + currentStepIndex + " of " + executionSteps.size());
-        advanceToNextStep();
+        TrainingStep current = getCurrentStep();
+        if (current == null) return;
+
+        Log.d(TAG, "Skipping current step " + currentStepIndex + " of " + executionSteps.size() + " (" + current.getType() + ")");
+
+        if (current.getType() == StepType.REST) {
+            // In REST: skip interval and advance directly to next SET (or finish)
+            advanceToNextStep();
+        } else if (current.getType() == StepType.SET) {
+            // In SET: skip this set and its following REST interval, advancing directly to next SET (or finish)
+            int nextSetIndex = -1;
+            for (int i = currentStepIndex + 1; i < executionSteps.size(); i++) {
+                if (executionSteps.get(i).getType() == StepType.SET) {
+                    nextSetIndex = i;
+                    break;
+                }
+            }
+
+            if (nextSetIndex >= 0) {
+                currentStepIndex = nextSetIndex;
+                Log.d(TAG, "Skipped SET+REST, jumping to step " + currentStepIndex + ": " + executionSteps.get(currentStepIndex).getTitle());
+                notifyStepChanged();
+            } else {
+                // No more sets -> complete routine
+                Log.d(TAG, "Skipped last set -> completing recipe");
+                TrainingRecipe finishedRecipe = activeRecipe;
+                isRecipeActive = false;
+                activeRecipe = null;
+                executionSteps.clear();
+                currentStepIndex = -1;
+                notifyRecipeCompleted(finishedRecipe);
+            }
+        }
     }
 
     /**

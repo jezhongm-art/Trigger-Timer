@@ -333,6 +333,7 @@ public class MainActivity extends AppCompatActivity implements
                 int totalSets = current.getTotalSetsInExercise();
 
                 if (current.getType() == StepType.SET) {
+                    btnRestart.setEnabled(false);
                     tvRecipeStepBadge.setText(exName + " [SET " + setNum + " / " + totalSets + "]");
                     tvRecipeStepBadge.setBackgroundResource(R.drawable.bg_badge_set);
                     tvRecipeStepBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_light));
@@ -345,6 +346,7 @@ public class MainActivity extends AppCompatActivity implements
                     // For SET step, show default / target interval or 00:00
                     updateTimerDisplay(0, 0);
                 } else if (current.getType() == StepType.REST) {
+                    btnRestart.setEnabled(true);
                     tvRecipeStepBadge.setText(exName + " [インターバル]");
                     tvRecipeStepBadge.setBackgroundResource(R.drawable.bg_badge_rest);
                     tvRecipeStepBadge.setTextColor(ContextCompat.getColor(this, R.color.status_green));
@@ -357,10 +359,12 @@ public class MainActivity extends AppCompatActivity implements
                         btnStop.setEnabled(true);
                         updateTimerDisplay(remaining, total > 0 ? total : current.getDurationSeconds());
                     } else {
-                        btnStart.setText("再開");
+                        int dur = current.getDurationSeconds();
+                        int dispSec = remaining > 0 ? remaining : dur;
+                        btnStart.setText(dispSec == dur ? "スタート" : "再開");
                         btnStart.setEnabled(true);
                         btnStop.setEnabled(false);
-                        updateTimerDisplay(remaining > 0 ? remaining : current.getDurationSeconds(), current.getDurationSeconds());
+                        updateTimerDisplay(dispSec, dur);
                     }
                 }
 
