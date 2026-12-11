@@ -54,23 +54,23 @@ public class GeminiModelFallbackUnitTest {
      */
     @Test
     public void test1_NormalRequest_36Only() {
-        assertEquals("gemini-3.6-flash", GeminiModelManager.PRIMARY_MODEL);
-        assertEquals("gemini-3.6-flash", GeminiClient.GEMINI_MODEL);
+        assertEquals("gemini-3.5-flash-lite", GeminiModelManager.PRIMARY_MODEL);
+        assertEquals("gemini-3.5-flash-lite", GeminiClient.GEMINI_MODEL);
 
         List<String> candidates = modelManager.getCandidateModels();
         assertNotNull(candidates);
         assertFalse(candidates.isEmpty());
-        assertEquals("gemini-3.6-flash", candidates.get(0));
+        assertEquals("gemini-3.5-flash-lite", candidates.get(0));
 
-        // Simulation: 3.6 + Key A succeeds immediately
+        // Simulation: Lite + Key A succeeds immediately
         List<String> attempts = new ArrayList<>();
         String currentModel = GeminiModelManager.PRIMARY_MODEL;
         attempts.add(currentModel + "+KeyA");
         String successfulModel = currentModel;
 
-        assertEquals(Collections.singletonList("gemini-3.6-flash+KeyA"), attempts);
-        assertEquals("gemini-3.6-flash", successfulModel);
-        assertFalse(attempts.contains("gemini-3.8-flash+KeyA"));
+        assertEquals(Collections.singletonList("gemini-3.5-flash-lite+KeyA"), attempts);
+        assertEquals("gemini-3.5-flash-lite", successfulModel);
+        assertFalse(attempts.contains("gemini-4-hydrogen+KeyA"));
         assertFalse(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
     }
 
@@ -102,12 +102,12 @@ public class GeminiModelFallbackUnitTest {
             }
         }
 
-        assertEquals(Arrays.asList("gemini-3.6-flash+KeyA", "gemini-3.6-flash+KeyB"), attempts);
-        assertEquals("gemini-3.6-flash", successfulModel);
+        assertEquals(Arrays.asList("gemini-3.5-flash-lite+KeyA", "gemini-3.5-flash-lite+KeyB"), attempts);
+        assertEquals("gemini-3.5-flash-lite", successfulModel);
         assertEquals("KeyB", successfulKey);
-        // 3.8 or lower models are never attempted
-        assertFalse(attempts.contains("gemini-3.8-flash+KeyA"));
-        assertFalse(attempts.contains("gemini-3.8-flash+KeyB"));
+        // Fallback model is never attempted
+        assertFalse(attempts.contains("gemini-4-hydrogen+KeyA"));
+        assertFalse(attempts.contains("gemini-4-hydrogen+KeyB"));
     }
 
     /**
@@ -138,10 +138,10 @@ public class GeminiModelFallbackUnitTest {
             }
         }
 
-        assertEquals(Arrays.asList("gemini-3.6-flash+KeyA", "gemini-3.6-flash+KeyB", "gemini-3.6-flash+KeyC"), attempts);
-        assertEquals("gemini-3.6-flash", successfulModel);
+        assertEquals(Arrays.asList("gemini-3.5-flash-lite+KeyA", "gemini-3.5-flash-lite+KeyB", "gemini-3.5-flash-lite+KeyC"), attempts);
+        assertEquals("gemini-3.5-flash-lite", successfulModel);
         assertEquals("KeyC", successfulKey);
-        assertFalse(attempts.contains("gemini-3.8-flash+KeyA"));
+        assertFalse(attempts.contains("gemini-4-hydrogen+KeyA"));
     }
 
     /**
@@ -165,7 +165,7 @@ public class GeminiModelFallbackUnitTest {
 
         assertEquals(2, attemptCount.get());
         assertTrue(success);
-        assertEquals("gemini-3.6-flash", activeModel);
+        assertEquals("gemini-3.5-flash-lite", activeModel);
         assertEquals("KeyA", activeKey);
     }
 
@@ -189,8 +189,8 @@ public class GeminiModelFallbackUnitTest {
         log.add(activeModel + "+KeyB:200");
 
         assertEquals(3, log.size());
-        assertEquals("gemini-3.6-flash+KeyB:200", log.get(2));
-        assertTrue(log.get(2).startsWith("gemini-3.6-flash"));
+        assertEquals("gemini-3.5-flash-lite+KeyB:200", log.get(2));
+        assertTrue(log.get(2).startsWith("gemini-3.5-flash-lite"));
     }
 
     /**
@@ -216,43 +216,37 @@ public class GeminiModelFallbackUnitTest {
         }
 
         assertEquals(3, executed.size());
-        assertEquals("gemini-3.8-flash", fallbackModelSelected);
+        assertEquals("gemini-4-hydrogen", fallbackModelSelected);
     }
 
     /**
-     * Test 7: Fallback to 3.8 supports API key rotation
-     * 3.8 + Key A -> simulated 429
-     * 3.8 + Key B -> simulated success
-     * Expected: 3.8 + Key B succeeds.
+     * Test 7: Fallback to Advanced supports API key rotation
      */
     @Test
     public void test7_FallbackModel38_KeyRotationSuccess() {
-        String currentModel = GeminiModelManager.FALLBACK_MODEL_3_8;
+        String currentModel = GeminiModelManager.MODEL_ADVANCED;
         List<String> keys = Arrays.asList("KeyA", "KeyB");
         String finalModel = null;
         String finalKey = null;
 
         for (String key : keys) {
             if ("KeyA".equals(key)) {
-                // 3.8 + Key A -> 429
                 continue;
             }
             if ("KeyB".equals(key)) {
-                // 3.8 + Key B -> 200
                 finalModel = currentModel;
                 finalKey = key;
                 break;
             }
         }
 
-        assertEquals("gemini-3.8-flash", finalModel);
+        assertEquals("gemini-4-hydrogen", finalModel);
         assertEquals("KeyB", finalKey);
-        assertEquals(GeminiModelManager.FALLBACK_MODEL_3_8, finalModel);
+        assertEquals(GeminiModelManager.MODEL_ADVANCED, finalModel);
     }
 
     /**
-     * Test 8: 3.6 cooldown active
-     * Expected: 3.8 is selected as the next eligible model.
+     * Test 8: Primary cooldown active -> selects fallback model
      */
     @Test
     public void test8_Model36CooldownActive_Selects38() {
@@ -260,80 +254,51 @@ public class GeminiModelFallbackUnitTest {
         assertTrue(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
 
         List<String> activeCandidates = modelManager.getCandidateModels();
-        assertEquals("gemini-3.8-flash", activeCandidates.get(0));
+        assertEquals("gemini-4-hydrogen", activeCandidates.get(0));
         assertFalse(activeCandidates.contains(GeminiModelManager.PRIMARY_MODEL));
     }
 
     /**
-     * Test 9: 3.6 cooldown expires
-     * Expected: The next new request starts with 3.6.
+     * Test 9: Primary cooldown expires -> restores Lite as priority
      */
     @Test
     public void test9_Model36CooldownExpires_Restores36AsPriority() {
-        // Mark unavailable with expired cooldown
         modelManager.markModelUnavailable(GeminiModelManager.PRIMARY_MODEL, "Expired Error", -100L);
 
         assertFalse(modelManager.isModelCoolingDown(GeminiModelManager.PRIMARY_MODEL));
         List<String> candidates = modelManager.getCandidateModels();
-        assertEquals("gemini-3.6-flash", candidates.get(0));
+        assertEquals("gemini-3.5-flash-lite", candidates.get(0));
     }
 
     /**
-     * Test 10: Verify exact model priority
-     * [
-     *   "gemini-3.6-flash",
-     *   "gemini-3.8-flash",
-     *   "gemini-3.7-flash",
-     *   "gemini-3.5-flash",
-     *   "gemini-2.5-flash"
-     * ]
+     * Test 10: Verify exact 2-tier model priority
      */
     @Test
     public void test10_ExactModelPriorityChain() {
         List<String> expectedHierarchy = Arrays.asList(
-                "gemini-3.6-flash",
-                "gemini-3.8-flash",
-                "gemini-3.7-flash",
-                "gemini-3.5-flash",
-                "gemini-2.5-flash"
+                "gemini-3.5-flash-lite",
+                "gemini-4-hydrogen"
         );
 
         assertEquals(expectedHierarchy, GeminiModelManager.MODEL_CHAIN);
-        assertEquals(5, GeminiModelManager.MODEL_CHAIN.size());
+        assertEquals(2, GeminiModelManager.MODEL_CHAIN.size());
         assertEquals(expectedHierarchy, modelManager.getAllRegisteredModels());
     }
 
     /**
      * Test 11: No circular fallback
-     * Strict one-way traversal; never 3.6 -> 3.8 -> 3.6, never 3.8 -> 3.7 -> 3.8.
      */
     @Test
     public void test11_LinearModelTraversal_NoCircularFallback() {
         Set<String> tried = new HashSet<>();
-        String model1 = GeminiModelManager.PRIMARY_MODEL; // 3.6
+        String model1 = GeminiModelManager.PRIMARY_MODEL;
         tried.add(model1);
 
-        String model2 = modelManager.getNextFallbackModel(model1, tried); // 3.8
+        String model2 = modelManager.getNextFallbackModel(model1, tried);
         tried.add(model2);
-        assertEquals("gemini-3.8-flash", model2);
+        assertEquals("gemini-4-hydrogen", model2);
 
-        String model3 = modelManager.getNextFallbackModel(model2, tried); // 3.7
-        tried.add(model3);
-        assertEquals("gemini-3.7-flash", model3);
-
-        // Never returns backwards to 3.6 or 3.8
-        assertFalse(model3.equals("gemini-3.6-flash"));
-        assertFalse(model3.equals("gemini-3.8-flash"));
-
-        String model4 = modelManager.getNextFallbackModel(model3, tried); // 3.5
-        tried.add(model4);
-        assertEquals("gemini-3.5-flash", model4);
-
-        String model5 = modelManager.getNextFallbackModel(model4, tried); // 2.5
-        tried.add(model5);
-        assertEquals("gemini-2.5-flash", model5);
-
-        String modelEnd = modelManager.getNextFallbackModel(model5, tried);
+        String modelEnd = modelManager.getNextFallbackModel(model2, tried);
         assertNull(modelEnd);
     }
 
@@ -403,7 +368,7 @@ public class GeminiModelFallbackUnitTest {
         // Simulate internal retries, rotations, and fallbacks during one user request
         callback.onRetry(1, 1, 1500L);
         callback.onKeyRotated("KeyA", "KeyB", 1, 3);
-        callback.onModelFallback("gemini-3.6-flash", "gemini-3.8-flash", "All keys exhausted");
+        callback.onModelFallback("gemini-3.5-flash-lite", "gemini-4-hydrogen", "All keys exhausted");
         callback.onSuccess("AI final response");
 
         // Exactly 1 AI response delivered
@@ -463,27 +428,22 @@ public class GeminiModelFallbackUnitTest {
             for (String key : keys) {
                 executionLog.add(currentModel + "+" + key);
 
-                if ("gemini-3.6-flash".equals(currentModel)) {
+                if ("gemini-3.5-flash-lite".equals(currentModel)) {
                     if ("KeyA".equals(key)) {
-                        // 3.6 + Key A -> simulated 429
                         continue;
                     }
                     if ("KeyB".equals(key)) {
-                        // 3.6 + Key B -> simulated 503 -> bounded retry -> failure
                         executionLog.add(currentModel + "+" + key + ":transient_retry_failed");
                         continue;
                     }
                     if ("KeyC".equals(key)) {
-                        // 3.6 + Key C -> simulated 429
                         continue;
                     }
-                } else if ("gemini-3.8-flash".equals(currentModel)) {
+                } else if ("gemini-4-hydrogen".equals(currentModel)) {
                     if ("KeyA".equals(key)) {
-                        // 3.8 + Key A -> simulated 429
                         continue;
                     }
                     if ("KeyB".equals(key)) {
-                        // 3.8 + Key B -> simulated success!
                         modelSucceeded = true;
                         finalModel = currentModel;
                         finalKey = key;
@@ -502,23 +462,23 @@ public class GeminiModelFallbackUnitTest {
         }
 
         // Verify final model and key
-        assertEquals("gemini-3.8-flash", finalModel);
+        assertEquals("gemini-4-hydrogen", finalModel);
         assertEquals("KeyB", finalKey);
 
-        // Verify that 3.6 was never returned to during the request
-        int last38Index = -1;
-        int first36Index = -1;
+        // Verify that Lite was never returned to during the request
+        int lastFallbackIndex = -1;
+        int firstPrimaryIndex = -1;
         for (int i = 0; i < executionLog.size(); i++) {
-            if (executionLog.get(i).startsWith("gemini-3.6-flash")) {
-                if (first36Index == -1) first36Index = i;
+            if (executionLog.get(i).startsWith("gemini-3.5-flash-lite")) {
+                if (firstPrimaryIndex == -1) firstPrimaryIndex = i;
             }
-            if (executionLog.get(i).startsWith("gemini-3.8-flash")) {
-                last38Index = i;
+            if (executionLog.get(i).startsWith("gemini-4-hydrogen")) {
+                lastFallbackIndex = i;
             }
         }
-        assertTrue(first36Index != -1 && last38Index > first36Index);
-        assertFalse(executionLog.subList(last38Index, executionLog.size()).stream()
-                .anyMatch(entry -> entry.startsWith("gemini-3.6-flash")));
+        assertTrue(firstPrimaryIndex != -1 && lastFallbackIndex > firstPrimaryIndex);
+        assertFalse(executionLog.subList(lastFallbackIndex, executionLog.size()).stream()
+                .anyMatch(entry -> entry.startsWith("gemini-3.5-flash-lite")));
 
         // Verify exact single user message and single AI response invariant
         assertEquals(1, userMessageCount.get());
@@ -530,7 +490,7 @@ public class GeminiModelFallbackUnitTest {
      */
     @Test
     public void testModelNotFound404_TriggersModelFallback() {
-        RuntimeException ex = new RuntimeException("404 NOT_FOUND: Model 'gemini-3.6-flash' does not exist");
+        RuntimeException ex = new RuntimeException("404 NOT_FOUND: Model 'gemini-3.5-flash-lite' does not exist");
         assertTrue(GeminiModelManager.isModelFallbackEligible(ex));
         assertFalse(GeminiModelManager.isApplicationBug(ex));
 
@@ -538,7 +498,7 @@ public class GeminiModelFallbackUnitTest {
                 GeminiModelManager.PRIMARY_MODEL,
                 Collections.singleton(GeminiModelManager.PRIMARY_MODEL)
         );
-        assertEquals("gemini-3.8-flash", fallback);
+        assertEquals("gemini-4-hydrogen", fallback);
     }
 
     /**
@@ -603,6 +563,63 @@ public class GeminiModelFallbackUnitTest {
         }
 
         assertEquals(GeminiModelManager.MODEL_CHAIN, visitedModels);
-        assertEquals("gemini-2.5-flash", visitedModels.get(visitedModels.size() - 1));
+        assertEquals("gemini-4-hydrogen", visitedModels.get(visitedModels.size() - 1));
+    }
+
+    @Test
+    public void testManualSwitchToAdvancedModel_AndFallbackToLite() {
+        assertEquals(GeminiModelManager.MODEL_LITE, modelManager.getSelectedModel());
+        assertFalse(modelManager.isAdvancedModelSelected());
+
+        modelManager.setSelectedModel(GeminiModelManager.MODEL_ADVANCED);
+        assertTrue(modelManager.isAdvancedModelSelected());
+        assertEquals(
+                Arrays.asList(GeminiModelManager.MODEL_ADVANCED, GeminiModelManager.MODEL_LITE),
+                modelManager.getCandidateModels()
+        );
+        // Background compression always prioritizes Lite
+        assertEquals(
+                Arrays.asList(GeminiModelManager.MODEL_LITE, GeminiModelManager.MODEL_ADVANCED),
+                modelManager.getBackgroundCandidateModels()
+        );
+        // Fallback from Advanced goes to Lite
+        assertEquals(
+                GeminiModelManager.MODEL_LITE,
+                modelManager.getNextFallbackModel(
+                        GeminiModelManager.MODEL_ADVANCED,
+                        Collections.singleton(GeminiModelManager.MODEL_ADVANCED)
+                )
+        );
+    }
+
+    @Test
+    public void testModelConfig_ThinkingConfigOnlyOnAdvancedModel() {
+        assertFalse(GeminiModelManager.supportsThinkingLevel(GeminiModelManager.MODEL_LITE));
+        assertTrue(GeminiModelManager.supportsThinkingLevel(GeminiModelManager.MODEL_ADVANCED));
+
+        com.google.genai.types.GenerateContentConfig liteConfig = GeminiClient.buildConfigForModel(
+                GeminiModelManager.MODEL_LITE, "sys", true, GeminiClient.buildRecipeResponseSchema(), true
+        );
+        assertFalse("Lite model must omit thinkingConfig", liteConfig.thinkingConfig().isPresent());
+        assertEquals("application/json", liteConfig.responseMimeType().orElse(""));
+        assertTrue("Recipe schema must be attached", liteConfig.responseJsonSchema().isPresent());
+
+        com.google.genai.types.GenerateContentConfig advChatConfig = GeminiClient.buildConfigForModel(
+                GeminiModelManager.MODEL_ADVANCED, "sys", false, null, false
+        );
+        assertTrue("Advanced model should include thinkingConfig", advChatConfig.thinkingConfig().isPresent());
+    }
+
+    @Test
+    public void testResponseJsonSchemas_ContainRequiredStructure() {
+        com.google.common.collect.ImmutableMap<String, Object> recipeSchema = GeminiClient.buildRecipeResponseSchema();
+        assertEquals("object", recipeSchema.get("type"));
+        assertNotNull(recipeSchema.get("properties"));
+        assertNotNull(recipeSchema.get("required"));
+
+        com.google.common.collect.ImmutableMap<String, Object> mealSchema = GeminiClient.buildMealResponseSchema();
+        assertEquals("object", mealSchema.get("type"));
+        assertNotNull(mealSchema.get("properties"));
+        assertNotNull(mealSchema.get("required"));
     }
 }

@@ -8,6 +8,7 @@ import android.util.Log;
 
 import com.example.trigger_timer.manager.ApiKeyManager;
 import com.example.trigger_timer.manager.GeminiKeyManager;
+import com.example.trigger_timer.manager.GeminiModelManager;
 import com.example.trigger_timer.manager.RecipeManager;
 import com.example.trigger_timer.model.TrainingRecipe;
 
@@ -36,6 +37,7 @@ public class GeminiChatManager {
     private static final String KEY_SELECTED_RECIPE_ID = "ai_selected_recipe_id";
     private static final String KEY_NUTRITION_SCOPE = "nutrition_scope";
     private static final String KEY_SELECTED_NUTRITION_DATE = "selected_nutrition_date";
+    private static final String KEY_SELECTED_MODEL = "selected_gemini_model";
 
     public interface ChatListener {
         void onMessageAdded(ChatMessage message);
@@ -46,6 +48,7 @@ public class GeminiChatManager {
         void onContextScopeChanged(ContextScope scope);
         default void onNutritionScopeChanged(NutritionScope scope, String targetDate) {}
         default void onChatActionModeChanged(ChatActionMode mode) {}
+        default void onModelChanged(String model) {}
     }
 
     private static GeminiChatManager instance;
@@ -74,6 +77,7 @@ public class GeminiChatManager {
     private String selectedNutritionDate = null;
 
     private ChatActionMode chatActionMode = ChatActionMode.OFF;
+    private String selectedModel = GeminiModelManager.MODEL_LITE;
 
     // Explicit state manager for pending AI proposals (Recipes and Meals)
     private PendingCandidate activeCandidate = null;
@@ -200,6 +204,44 @@ public class GeminiChatManager {
                 this.selectedRecipeId = null;
             }
         }
+
+        String savedModel = chatPrefs.getString(KEY_SELECTED_MODEL, GeminiModelManager.MODEL_LITE);
+        this.selectedModel = GeminiModelManager.MODEL_ADVANCED.equals(savedModel)
+                ? GeminiModelManager.MODEL_ADVANCED
+                : GeminiModelManager.MODEL_LITE;
+        syncSelectedModelToManager(this.selectedModel);
+    }
+
+    private void syncSelectedModelToManager(String model) {
+        GeminiModelManager.getInstance().setSelectedModel(model);
+        if (geminiClient != null && geminiClient.getModelManager() != null) {
+            geminiClient.getModelManager().setSelectedModel(model);
+        }
+    }
+
+    public synchronized String getSelectedModel() {
+        return selectedModel;
+    }
+
+    public synchronized void setSelectedModel(String model) {
+        String normalized = GeminiModelManager.MODEL_ADVANCED.equals(model)
+                ? GeminiModelManager.MODEL_ADVANCED
+                : GeminiModelManager.MODEL_LITE;
+        this.selectedModel = normalized;
+        syncSelectedModelToManager(normalized);
+        if (chatPrefs != null) {
+            chatPrefs.edit().putString(KEY_SELECTED_MODEL, normalized).apply();
+        }
+        Log.d(TAG, "Selected Gemini model updated to: " + normalized);
+        notifyModelChanged(normalized);
+    }
+
+    private void notifyModelChanged(String model) {
+        postToMain(() -> {
+            for (ChatListener l : listeners) {
+                l.onModelChanged(model);
+            }
+        });
     }
 
     public synchronized NutritionScope getNutritionScope() {
@@ -853,7 +895,21 @@ public class GeminiChatManager {
                                 aiMessage.setCandidateId(newCandidate.getId());
                                 aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
                             } else {
-                                aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
+                                boolean expectsStructuredCard = allowMealCandidate || allowRecipeCandidate;
+                                String msgText = parsed.getMessageText() != null ? parsed.getMessageText().trim() : "";
+                                if (expectsStructuredCard && (parsed.getValidationError() != null
+                                        || GeminiResponseParser.looksLikeRawJson(msgText)
+                                        || msgText.isEmpty())) {
+                                    String errText = allowRecipeCandidate
+                                            ? "トレーニングメニューのカード生成に失敗しました。もう一度送信してください。"
+                                            : "食事記録カードの生成に失敗しました。もう一度送信してください。";
+                                    ChatMessage errMsg = new ChatMessage(ChatMessage.Sender.SYSTEM, errText, true);
+                                    errMsg.setRetryable(true);
+                                    errMsg.setRetryUserText(cleanText);
+                                    aiMessage = errMsg;
+                                } else {
+                                    aiMessage = new ChatMessage(ChatMessage.Sender.AI, msgText);
+                                }
                             }
 
                             synchronized (GeminiChatManager.this) {
@@ -907,6 +963,13 @@ public class GeminiChatManager {
                     public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
                         String rotMsg = "利用制限（429）を検知したため、「" + newKeyName + "」へ切り替えて再試行中... (" + (keyIndex + 1) + "/" + totalKeys + ")";
                         notifyRetryState(rotMsg);
+                    }
+
+                    @Override
+                    public void onModelFallback(String fromModel, String toModel, String reason) {
+                        String fbMsg = GeminiModelManager.getDisplayName(fromModel) + " が混雑・制限中のため "
+                                + GeminiModelManager.getDisplayName(toModel) + " へ切り替え中...";
+                        notifyRetryState(fbMsg);
                     }
                 };
 
@@ -1199,7 +1262,18 @@ public class GeminiChatManager {
                                 aiMessage.setCandidateId(newCandidate.getId());
                                 aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
                             } else {
-                                aiMessage = new ChatMessage(ChatMessage.Sender.AI, parsed.getMessageText());
+                                boolean expectsStructuredCard = (photoMode == ChatActionMode.MEAL || photoMode == ChatActionMode.TRAINING_MENU);
+                                String msgText = parsed.getMessageText() != null ? parsed.getMessageText().trim() : "";
+                                if (expectsStructuredCard && (parsed.getValidationError() != null
+                                        || GeminiResponseParser.looksLikeRawJson(msgText)
+                                        || msgText.isEmpty())) {
+                                    String errText = (photoMode == ChatActionMode.TRAINING_MENU)
+                                            ? "画像からのトレーニングメニュー生成に失敗しました。再度お試しください。"
+                                            : "写真からの食事記録カード生成に失敗しました。再度お試しください。";
+                                    aiMessage = new ChatMessage(ChatMessage.Sender.SYSTEM, errText, true);
+                                } else {
+                                    aiMessage = new ChatMessage(ChatMessage.Sender.AI, msgText);
+                                }
                             }
 
                             synchronized (GeminiChatManager.this) {
@@ -1244,6 +1318,12 @@ public class GeminiChatManager {
                     @Override
                     public void onKeyRotated(String oldKeyName, String newKeyName, int keyIndex, int totalKeys) {
                         notifyRetryState("利用制限（429）を検知したため、「" + newKeyName + "」へ切り替えて画像解析を再試行中...");
+                    }
+
+                    @Override
+                    public void onModelFallback(String fromModel, String toModel, String reason) {
+                        notifyRetryState(GeminiModelManager.getDisplayName(fromModel) + " が混雑・制限中のため "
+                                + GeminiModelManager.getDisplayName(toModel) + " へ切り替え中...");
                     }
                 });
             } catch (Throwable t) {

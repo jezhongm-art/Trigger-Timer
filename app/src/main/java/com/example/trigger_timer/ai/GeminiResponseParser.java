@@ -75,6 +75,25 @@ public class GeminiResponseParser {
     }
 
     /**
+     * Detects raw JSON payloads or JSON code fences that should never leak into chat bubbles
+     * when structured card generation fails.
+     */
+    public static boolean looksLikeRawJson(String text) {
+        if (text == null) return false;
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) return false;
+        if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("```json")) {
+            return true;
+        }
+        if (trimmed.startsWith("```") && trimmed.contains("{") && trimmed.contains("\"")) {
+            return true;
+        }
+        return trimmed.contains("\"action\":")
+                || trimmed.contains("\"exercises\":")
+                || trimmed.contains("\"foodItems\":");
+    }
+
+    /**
      * Parses raw response string from Gemini into ParsedResponse.
      */
     public static ParsedResponse parse(String rawText) {

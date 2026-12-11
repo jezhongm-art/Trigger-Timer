@@ -75,6 +75,8 @@ public class AiChatActivity extends AppCompatActivity implements
     private TextView btnModeOff;
     private TextView btnModeMeal;
     private TextView btnModeTrainingMenu;
+    private TextView btnModelLite;
+    private TextView btnModelAdvanced;
     private static final String KEY_SAVED_ACTION_MODE = "saved_chat_action_mode";
     private CardView cardApiKeyBanner;
     private MaterialButton btnSetupApiKeyBanner;
@@ -136,6 +138,7 @@ public class AiChatActivity extends AppCompatActivity implements
             } catch (Exception ignored) {}
         }
         updateActionModeUi(chatManager.getChatActionMode());
+        updateModelUi(chatManager.getSelectedModel());
 
         updateApiKeyBanner();
         updateContextSummary();
@@ -152,6 +155,23 @@ public class AiChatActivity extends AppCompatActivity implements
     private void setChatActionMode(ChatActionMode mode) {
         chatManager.setChatActionMode(mode);
         updateActionModeUi(mode);
+    }
+
+    private void updateModelUi(String model) {
+        boolean isAdvanced = com.example.trigger_timer.manager.GeminiModelManager.MODEL_ADVANCED.equals(model);
+        if (btnModelLite != null) {
+            btnModelLite.setBackgroundResource(!isAdvanced ? R.drawable.bg_chat_mode_selected : R.drawable.bg_chat_mode_unselected);
+            btnModelLite.setTextColor(ContextCompat.getColor(this, !isAdvanced ? R.color.text_primary : R.color.text_secondary));
+        }
+        if (btnModelAdvanced != null) {
+            btnModelAdvanced.setBackgroundResource(isAdvanced ? R.drawable.bg_chat_mode_selected : R.drawable.bg_chat_mode_unselected);
+            btnModelAdvanced.setTextColor(ContextCompat.getColor(this, isAdvanced ? R.color.text_primary : R.color.text_secondary));
+        }
+    }
+
+    @Override
+    public void onModelChanged(String model) {
+        updateModelUi(model);
     }
 
     private void updateActionModeUi(ChatActionMode mode) {
@@ -188,6 +208,9 @@ public class AiChatActivity extends AppCompatActivity implements
 
         updateApiKeyBanner();
         updateContextSummary();
+        if (chatManager != null) {
+            updateModelUi(chatManager.getSelectedModel());
+        }
     }
 
     @Override
@@ -209,6 +232,8 @@ public class AiChatActivity extends AppCompatActivity implements
         btnModeOff = findViewById(R.id.btnModeOff);
         btnModeMeal = findViewById(R.id.btnModeMeal);
         btnModeTrainingMenu = findViewById(R.id.btnModeTrainingMenu);
+        btnModelLite = findViewById(R.id.btnModelLite);
+        btnModelAdvanced = findViewById(R.id.btnModelAdvanced);
         cardApiKeyBanner = findViewById(R.id.cardApiKeyBanner);
         btnSetupApiKeyBanner = findViewById(R.id.btnSetupApiKeyBanner);
         rvChatMessages = findViewById(R.id.rvChatMessages);
@@ -264,6 +289,18 @@ public class AiChatActivity extends AppCompatActivity implements
         }
         if (btnModeTrainingMenu != null) {
             btnModeTrainingMenu.setOnClickListener(v -> setChatActionMode(ChatActionMode.TRAINING_MENU));
+        }
+        if (btnModelLite != null) {
+            btnModelLite.setOnClickListener(v -> {
+                chatManager.setSelectedModel(com.example.trigger_timer.manager.GeminiModelManager.MODEL_LITE);
+                updateModelUi(com.example.trigger_timer.manager.GeminiModelManager.MODEL_LITE);
+            });
+        }
+        if (btnModelAdvanced != null) {
+            btnModelAdvanced.setOnClickListener(v -> {
+                chatManager.setSelectedModel(com.example.trigger_timer.manager.GeminiModelManager.MODEL_ADVANCED);
+                updateModelUi(com.example.trigger_timer.manager.GeminiModelManager.MODEL_ADVANCED);
+            });
         }
 
         // Photo attachment

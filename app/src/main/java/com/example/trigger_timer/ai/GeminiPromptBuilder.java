@@ -467,7 +467,7 @@ public class GeminiPromptBuilder {
         StringBuilder sb = new StringBuilder();
 
         // 1. Core Role & System Instructions
-        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニング・栄養アドバイザーAIです（Gemini 3.8 Flash連携）。\n");
+        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニング・栄養アドバイザーAIです。\n");
         if (scope == ContextScope.NONE && (nutritionScope == NutritionScope.NONE || nutritionContextText == null || nutritionContextText.isEmpty())) {
             sb.append("トレーニング理論、筋トレのフォーム、ウォーミングアップ、栄養、休養などについて専門的かつ分かりやすく回答を行ってください。\n\n");
         } else {
@@ -516,7 +516,7 @@ public class GeminiPromptBuilder {
                                                           ConversationMemory longTermMemory) {
         StringBuilder sb = new StringBuilder();
 
-        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです（Gemini 3.8 Flash連携）。\n");
+        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです。\n");
         sb.append("ユーザーの要望に合わせた最適なトレーニングレシピを設計し、指定のStructured Output JSON形式で出力してください。\n\n");
         sb.append(getActionModeInstruction(ChatActionMode.TRAINING_MENU));
 
@@ -565,7 +565,7 @@ public class GeminiPromptBuilder {
                                                         ConversationMemory longTermMemory) {
         StringBuilder sb = new StringBuilder();
 
-        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです（Gemini 3.8 Flash連携）。\n");
+        sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです。\n");
         sb.append("ユーザーが直前に提示されたトレーニングレシピ候補の修正を求めています。\n");
         sb.append("ユーザーの修正指示に従い、指定のStructured Output JSON形式で修正後のトレーニングレシピを出力してください。\n\n");
         sb.append(getActionModeInstruction(ChatActionMode.TRAINING_MENU));

@@ -10,6 +10,8 @@ import com.example.trigger_timer.manager.GeminiModelManager;
 import com.example.trigger_timer.model.ApiKeyEntry;
 import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.ai.model.ConversationMemory;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.genai.Client;
 import com.google.genai.errors.ApiException;
 import com.google.genai.errors.GenAiIOException;
@@ -48,12 +50,11 @@ import javax.net.ssl.SSLException;
 import okhttp3.OkHttpClient;
 
 /**
- * Robust Gemini 3.6 Flash Client with Google GenAI SDK:
- * - Supports 5-tier fallback hierarchy: 3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5
+ * Robust Gemini Client with Google GenAI SDK:
+ * - Main model: gemini-3.5-flash-lite, manual advanced model: gemini-4-hydrogen
  * - Integrates with thread-safe multi-key auto-rotation on 429 / Quota Exhaustion
- * - Prioritizes key rotation within the same model to preserve Gemini 3.6 Flash
- * - Falls back to lower models only when the current model cannot be used across all keys
- * - Restores Gemini 3.6 Flash on next requests once temporary cooldown expires
+ * - Falls back to alternate model only when the active model fails across all keys
+ * - Enforces Structured Output JSON schemas (responseJsonSchema) for recipe/meal cards
  */
 public class GeminiClient {
     private static final String TAG = "GeminiClient";
@@ -63,14 +64,14 @@ public class GeminiClient {
     private static final int MAX_TRANSIENT_RETRIES = 1;
     private static final long INITIAL_RETRY_DELAY_MS = 1500L;
 
-    // Phase 1: Request-level deadline & transport timeout constants
-    public static final long REQUEST_GLOBAL_DEADLINE_MS = 38_000L; // 38s total request budget
+    // Request-level deadline & transport timeout constants (accommodates gemini-4-hydrogen reasoning)
+    public static final long REQUEST_GLOBAL_DEADLINE_MS = 55_000L; // 55s total request budget
     public static final long MIN_ATTEMPT_REMAINING_MS = 3_000L;    // Minimum remaining budget to attempt another call
-    private static final int TIMEOUT_MILLIS = 25_000;              // 25s SDK timeout
+    private static final int TIMEOUT_MILLIS = 40_000;              // 40s SDK timeout
     private static final int CONNECT_TIMEOUT_SECONDS = 10;
-    private static final int READ_TIMEOUT_SECONDS = 25;
+    private static final int READ_TIMEOUT_SECONDS = 40;
     private static final int WRITE_TIMEOUT_SECONDS = 15;
-    private static final int CALL_TIMEOUT_SECONDS = 35;
+    private static final int CALL_TIMEOUT_SECONDS = 50;
 
     private static class NamedThreadFactory implements java.util.concurrent.ThreadFactory {
         private final String prefix;
@@ -262,9 +263,7 @@ public class GeminiClient {
 
                     Log.i(TAG, "[GeminiModel] test_connection_start: model=" + model);
 
-                    GenerateContentConfig config = GenerateContentConfig.builder()
-                            .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
-                            .build();
+                    GenerateContentConfig config = buildConfigForModel(model, null, false, null, true);
 
                     GenerateContentResponse response = client.models.generateContent(
                             model,
@@ -276,9 +275,10 @@ public class GeminiClient {
                     if (response != null && response.text() != null) {
                         Log.i(TAG, "[GeminiModel] test_connection_success: model=" + model + ", elapsedMs=" + durationMs);
                         if (callback != null) {
-                            final String msg = GeminiModelManager.PRIMARY_MODEL.equals(model)
-                                    ? "Gemini 3.6 Flash への接続に成功しました（正常）"
-                                    : "Gemini 3.6 Flashが一時的に利用不可のため、Fallbackモデル（" + model + "）で接続確認しました。";
+                            final String selected = (modelManager != null) ? modelManager.getSelectedModel() : GEMINI_MODEL;
+                            final String msg = selected.equals(model)
+                                    ? GeminiModelManager.getDisplayName(model) + " への接続に成功しました（正常）"
+                                    : GeminiModelManager.getDisplayName(selected) + "が一時的に利用不可のため、Fallbackモデル（" + GeminiModelManager.getDisplayName(model) + "）で接続確認しました。";
                             mainHandler.post(() -> callback.onSuccess(msg));
                         }
                         return;
@@ -345,16 +345,6 @@ public class GeminiClient {
             estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
         }
 
-        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
-                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
-
-        if (effectiveInstruction != null && !effectiveInstruction.trim().isEmpty()) {
-            configBuilder.systemInstruction(
-                    Content.fromParts(Part.fromText(effectiveInstruction.trim()))
-            );
-        }
-
-        GenerateContentConfig config = configBuilder.build();
         boolean hasRecipe = (effectiveInstruction != null && effectiveInstruction.contains("参照中のトレーニングレシピ"));
 
         long startTime = System.currentTimeMillis();
@@ -362,7 +352,14 @@ public class GeminiClient {
 
         executeWithModelFallbackAndKeyRotation(
                 "chat",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
+                (client, rawKey, model) -> executeWithRetry(
+                        client,
+                        model,
+                        contents,
+                        buildConfigForModel(model, effectiveInstruction, false, null, false),
+                        callback,
+                        deadlineEpochMs
+                ),
                 callback,
                 startTime,
                 estTokens,
@@ -421,24 +418,21 @@ public class GeminiClient {
             estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
         }
 
-        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
-                .responseMimeType("application/json")
-                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
-
-        if (effectiveInstruction != null && !effectiveInstruction.trim().isEmpty()) {
-            configBuilder.systemInstruction(
-                    Content.fromParts(Part.fromText(effectiveInstruction.trim()))
-            );
-        }
-
-        GenerateContentConfig config = configBuilder.build();
+        ImmutableMap<String, Object> recipeSchema = buildRecipeResponseSchema();
 
         long startTime = System.currentTimeMillis();
         long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
 
         executeWithModelFallbackAndKeyRotation(
                 "recipe",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
+                (client, rawKey, model) -> executeWithRetry(
+                        client,
+                        model,
+                        contents,
+                        buildConfigForModel(model, effectiveInstruction, true, recipeSchema, true),
+                        callback,
+                        deadlineEpochMs
+                ),
                 callback,
                 startTime,
                 estTokens,
@@ -498,24 +492,21 @@ public class GeminiClient {
             estTokens = ConversationCompressionManager.estimateTokens(systemInstruction, conversationHistory, newUserMessage);
         }
 
-        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
-                .responseMimeType("application/json")
-                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
-
-        if (effectiveInstruction != null && !effectiveInstruction.trim().isEmpty()) {
-            configBuilder.systemInstruction(
-                    Content.fromParts(Part.fromText(effectiveInstruction.trim()))
-            );
-        }
-
-        GenerateContentConfig config = configBuilder.build();
+        ImmutableMap<String, Object> mealSchema = buildMealResponseSchema();
 
         long startTime = System.currentTimeMillis();
         long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
 
         executeWithModelFallbackAndKeyRotation(
                 "meal_analysis",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
+                (client, rawKey, model) -> executeWithRetry(
+                        client,
+                        model,
+                        contents,
+                        buildConfigForModel(model, effectiveInstruction, true, mealSchema, true),
+                        callback,
+                        deadlineEpochMs
+                ),
                 callback,
                 startTime,
                 estTokens,
@@ -548,11 +539,7 @@ public class GeminiClient {
                 Part.fromText(prompt)
         ));
 
-        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder()
-                .responseMimeType("application/json")
-                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build());
-
-        GenerateContentConfig config = configBuilder.build();
+        ImmutableMap<String, Object> mealSchema = buildMealResponseSchema();
         int estTokens = 1500;
 
         long startTime = System.currentTimeMillis();
@@ -560,13 +547,135 @@ public class GeminiClient {
 
         executeWithModelFallbackAndKeyRotation(
                 "food_photo_analysis",
-                (client, rawKey, model) -> executeWithRetry(client, model, contents, config, callback, deadlineEpochMs),
+                (client, rawKey, model) -> executeWithRetry(
+                        client,
+                        model,
+                        contents,
+                        buildConfigForModel(model, null, true, mealSchema, true),
+                        callback,
+                        deadlineEpochMs
+                ),
                 callback,
                 startTime,
                 estTokens,
                 false,
                 1,
                 false
+        );
+    }
+
+    /**
+     * Builds GenerateContentConfig tailored per model.
+     * - gemini-3.5-flash-lite omits thinkingConfig (defaults to minimal thinking; avoids 400 errors).
+     * - gemini-4-hydrogen uses thinkingLevel "medium" for chat and "low" for structured JSON tasks.
+     */
+    public static GenerateContentConfig buildConfigForModel(String model,
+                                                            String systemInstruction,
+                                                            boolean jsonMode,
+                                                            ImmutableMap<String, Object> responseJsonSchema,
+                                                            boolean isStructuredTask) {
+        GenerateContentConfig.Builder configBuilder = GenerateContentConfig.builder();
+        if (jsonMode) {
+            configBuilder.responseMimeType("application/json");
+        }
+        if (responseJsonSchema != null) {
+            configBuilder.responseJsonSchema(responseJsonSchema);
+        }
+        if (GeminiModelManager.supportsThinkingLevel(model)) {
+            String level = isStructuredTask ? "low" : "medium";
+            configBuilder.thinkingConfig(ThinkingConfig.builder().thinkingLevel(level).build());
+        }
+        if (systemInstruction != null && !systemInstruction.trim().isEmpty()) {
+            configBuilder.systemInstruction(
+                    Content.fromParts(Part.fromText(systemInstruction.trim()))
+            );
+        }
+        return configBuilder.build();
+    }
+
+    /**
+     * Strict JSON Schema for training recipe card generation.
+     */
+    public static ImmutableMap<String, Object> buildRecipeResponseSchema() {
+        ImmutableMap<String, Object> setSchema = ImmutableMap.of(
+                "type", "object",
+                "properties", ImmutableMap.of(
+                        "setNumber", ImmutableMap.of("type", "integer"),
+                        "intervalAfterSeconds", ImmutableMap.of("type", "integer")
+                ),
+                "required", ImmutableList.of("setNumber", "intervalAfterSeconds")
+        );
+        ImmutableMap<String, Object> exerciseSchema = ImmutableMap.of(
+                "type", "object",
+                "properties", ImmutableMap.of(
+                        "name", ImmutableMap.of("type", "string"),
+                        "sets", ImmutableMap.of("type", "array", "items", setSchema)
+                ),
+                "required", ImmutableList.of("name", "sets")
+        );
+        ImmutableMap<String, Object> recipeSchema = ImmutableMap.of(
+                "type", "object",
+                "properties", ImmutableMap.of(
+                        "name", ImmutableMap.of("type", "string"),
+                        "description", ImmutableMap.of("type", "string"),
+                        "exercises", ImmutableMap.of("type", "array", "items", exerciseSchema)
+                ),
+                "required", ImmutableList.of("name", "exercises")
+        );
+        return ImmutableMap.of(
+                "type", "object",
+                "properties", ImmutableMap.of(
+                        "action", ImmutableMap.of("type", "string", "enum", ImmutableList.of("create_recipe", "chat")),
+                        "message", ImmutableMap.of("type", "string"),
+                        "recipe", recipeSchema
+                ),
+                "required", ImmutableList.of("action", "message", "recipe")
+        );
+    }
+
+    /**
+     * Strict JSON Schema for meal analysis card generation (allows action="chat" for clarification).
+     */
+    public static ImmutableMap<String, Object> buildMealResponseSchema() {
+        ImmutableMap<String, Object> foodItemSchema = ImmutableMap.of(
+                "type", "object",
+                "properties", ImmutableMap.<String, Object>builder()
+                        .put("name", ImmutableMap.of("type", "string"))
+                        .put("portion", ImmutableMap.of("type", "string"))
+                        .put("calories", ImmutableMap.of("type", "number"))
+                        .put("protein", ImmutableMap.of("type", "number"))
+                        .put("fat", ImmutableMap.of("type", "number"))
+                        .put("carbohydrates", ImmutableMap.of("type", "number"))
+                        .build(),
+                "required", ImmutableList.of("name", "calories")
+        );
+        ImmutableMap<String, Object> mealSchema = ImmutableMap.of(
+                "type", "object",
+                "properties", ImmutableMap.<String, Object>builder()
+                        .put("name", ImmutableMap.of("type", "string"))
+                        .put("dateString", ImmutableMap.of("type", "string"))
+                        .put("mealType", ImmutableMap.of("type", "string", "enum", ImmutableList.of("BREAKFAST", "LUNCH", "DINNER", "SNACK", "OTHER")))
+                        .put("calories", ImmutableMap.of("type", "number"))
+                        .put("protein", ImmutableMap.of("type", "number"))
+                        .put("fat", ImmutableMap.of("type", "number"))
+                        .put("carbohydrates", ImmutableMap.of("type", "number"))
+                        .put("fiber", ImmutableMap.of("type", "number"))
+                        .put("sugar", ImmutableMap.of("type", "number"))
+                        .put("salt", ImmutableMap.of("type", "number"))
+                        .put("sourceType", ImmutableMap.of("type", "string"))
+                        .put("estimationNote", ImmutableMap.of("type", "string"))
+                        .put("foodItems", ImmutableMap.of("type", "array", "items", foodItemSchema))
+                        .build(),
+                "required", ImmutableList.of("name", "mealType", "calories", "foodItems")
+        );
+        return ImmutableMap.of(
+                "type", "object",
+                "properties", ImmutableMap.of(
+                        "action", ImmutableMap.of("type", "string", "enum", ImmutableList.of("analyze_meal", "chat")),
+                        "message", ImmutableMap.of("type", "string"),
+                        "meal", mealSchema
+                ),
+                "required", ImmutableList.of("action", "message")
         );
     }
 
@@ -637,7 +746,7 @@ public class GeminiClient {
         targetExecutor.execute(() -> {
             try {
                 List<String> candidateModels = (modelManager != null)
-                        ? modelManager.getCandidateModels()
+                        ? (isolateState ? modelManager.getBackgroundCandidateModels() : modelManager.getCandidateModels())
                         : Collections.singletonList(GEMINI_MODEL);
 
                 if (candidateModels == null || candidateModels.isEmpty()) {
@@ -1050,12 +1159,6 @@ public class GeminiClient {
                 .parts(Collections.singletonList(Part.fromText(userContent.toString())))
                 .build();
 
-        GenerateContentConfig config = GenerateContentConfig.builder()
-                .responseMimeType("application/json")
-                .systemInstruction(Content.fromParts(Part.fromText(compressionSystemInstruction)))
-                .thinkingConfig(ThinkingConfig.builder().thinkingLevel("low").build())
-                .build();
-
         long startTime = System.currentTimeMillis();
         long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
 
@@ -1065,7 +1168,7 @@ public class GeminiClient {
                         client,
                         model,
                         Collections.singletonList(promptContent),
-                        config,
+                        buildConfigForModel(model, compressionSystemInstruction, true, null, true),
                         null,
                         deadlineEpochMs
                 ),

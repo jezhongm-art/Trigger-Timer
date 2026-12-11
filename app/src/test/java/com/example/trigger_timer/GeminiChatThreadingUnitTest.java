@@ -626,12 +626,9 @@ public class GeminiChatThreadingUnitTest {
     @Test
     public void test14_modelPriorityChainRemainsExact() {
         List<String> models = modelManager.getCandidateModels();
-        assertEquals(5, models.size());
-        assertEquals("gemini-3.6-flash", models.get(0));
-        assertEquals("gemini-3.8-flash", models.get(1));
-        assertEquals("gemini-3.7-flash", models.get(2));
-        assertEquals("gemini-3.5-flash", models.get(3));
-        assertEquals("gemini-2.5-flash", models.get(4));
+        assertEquals(2, models.size());
+        assertEquals("gemini-3.5-flash-lite", models.get(0));
+        assertEquals("gemini-4-hydrogen", models.get(1));
     }
 
     // =========================================================================
@@ -677,7 +674,7 @@ public class GeminiChatThreadingUnitTest {
         assertEquals("raw-key-1", attemptedKeys.get(0));
         assertEquals("raw-key-2", attemptedKeys.get(1));
 
-        assertEquals("gemini-3.6-flash", attemptedModels.get(0));
-        assertEquals("gemini-3.6-flash", attemptedModels.get(1));
+        assertEquals("gemini-3.5-flash-lite", attemptedModels.get(0));
+        assertEquals("gemini-3.5-flash-lite", attemptedModels.get(1));
     }
 }

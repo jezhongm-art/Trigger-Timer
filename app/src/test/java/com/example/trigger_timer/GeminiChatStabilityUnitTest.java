@@ -166,7 +166,7 @@ public class GeminiChatStabilityUnitTest {
     // =========================================================================
     @Test
     public void test3_globalDeadlineTerminatesSequenceAcrossKeysAndModels() {
-        assertEquals(38_000L, GeminiClient.REQUEST_GLOBAL_DEADLINE_MS);
+        assertEquals(55_000L, GeminiClient.REQUEST_GLOBAL_DEADLINE_MS);
 
         ApiKeyEntry key1 = createTestKey("key-1", "Key 1", "raw-key-1");
         ApiKeyEntry key2 = createTestKey("key-2", "Key 2", "raw-key-2");
@@ -178,8 +178,8 @@ public class GeminiChatStabilityUnitTest {
         client.setExecutor(Runnable::run);
         client.setMainHandler(null);
 
-        // Start time was 40 seconds ago -> deadline already expired!
-        long pastStartTime = System.currentTimeMillis() - 40_000L;
+        // Start time was past global deadline -> deadline already expired!
+        long pastStartTime = System.currentTimeMillis() - (GeminiClient.REQUEST_GLOBAL_DEADLINE_MS + 2_000L);
         AtomicBoolean errorCalled = new AtomicBoolean(false);
         AtomicInteger attempts = new AtomicInteger(0);
         final String[] returnedError = new String[1];
@@ -320,12 +320,12 @@ public class GeminiChatStabilityUnitTest {
                 "chat",
                 (sdkClient, rawKey, model) -> {
                     attempts.add(model + "+" + rawKey);
-                    if ("gemini-3.6-flash".equals(model)) {
+                    if ("gemini-3.5-flash-lite".equals(model)) {
                         // All keys fail with 429 on primary model
                         throw new RuntimeException("429 RESOURCE_EXHAUSTED: Rate limit");
                     }
-                    // Model 3.8 succeeds on active key
-                    return createDummyResponse("Model 3.8 success");
+                    // Fallback model succeeds on active key
+                    return createDummyResponse("Fallback model success");
                 },
                 new GeminiClient.GeminiCallback() {
                     @Override
@@ -337,8 +337,8 @@ public class GeminiChatStabilityUnitTest {
                     @Override
                     public void onModelFallback(String fromModel, String toModel, String reason) {
                         fallbackCalled.set(true);
-                        assertEquals("gemini-3.6-flash", fromModel);
-                        assertEquals("gemini-3.8-flash", toModel);
+                        assertEquals("gemini-3.5-flash-lite", fromModel);
+                        assertEquals("gemini-4-hydrogen", toModel);
                     }
                 },
                 startTime,
@@ -348,27 +348,24 @@ public class GeminiChatStabilityUnitTest {
                 false
         );
 
-        assertTrue("Fallback from 3.6 to 3.8 must be triggered", fallbackCalled.get());
-        assertTrue("Attempted 3.6+Key1", attempts.contains("gemini-3.6-flash+raw-key-1"));
-        assertTrue("Attempted 3.6+Key2", attempts.contains("gemini-3.6-flash+raw-key-2"));
-        assertTrue("Attempted 3.8", attempts.contains("gemini-3.8-flash+raw-key-2") || attempts.contains("gemini-3.8-flash+raw-key-1"));
+        assertTrue("Fallback from Lite to Hydrogen must be triggered", fallbackCalled.get());
+        assertTrue("Attempted Lite+Key1", attempts.contains("gemini-3.5-flash-lite+raw-key-1"));
+        assertTrue("Attempted Lite+Key2", attempts.contains("gemini-3.5-flash-lite+raw-key-2"));
+        assertTrue("Attempted Hydrogen", attempts.contains("gemini-4-hydrogen+raw-key-2") || attempts.contains("gemini-4-hydrogen+raw-key-1"));
     }
 
     // =========================================================================
-    // Scenario 8: Model fallback preserves exact order: 3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5
+    // Scenario 8: Model fallback preserves exact order: Lite -> Hydrogen
     // =========================================================================
     @Test
     public void test8_modelPriorityChainOrderPreserved() {
         List<String> candidates = GeminiModelManager.MODEL_CHAIN;
-        assertEquals(5, candidates.size());
-        assertEquals("gemini-3.6-flash", candidates.get(0));
-        assertEquals("gemini-3.8-flash", candidates.get(1));
-        assertEquals("gemini-3.7-flash", candidates.get(2));
-        assertEquals("gemini-3.5-flash", candidates.get(3));
-        assertEquals("gemini-2.5-flash", candidates.get(4));
+        assertEquals(2, candidates.size());
+        assertEquals("gemini-3.5-flash-lite", candidates.get(0));
+        assertEquals("gemini-4-hydrogen", candidates.get(1));
 
-        assertEquals("gemini-3.6-flash", GeminiModelManager.PRIMARY_MODEL);
-        assertEquals("gemini-3.6-flash", GeminiClient.GEMINI_MODEL);
+        assertEquals("gemini-3.5-flash-lite", GeminiModelManager.PRIMARY_MODEL);
+        assertEquals("gemini-3.5-flash-lite", GeminiClient.GEMINI_MODEL);
     }
 
     // =========================================================================
@@ -415,9 +412,9 @@ public class GeminiChatStabilityUnitTest {
 
         // Key 2 succeeds on 3.6, so 3.8 was NEVER touched!
         assertEquals(2, attempts.size());
-        assertEquals("gemini-3.6-flash+raw-key-1", attempts.get(0));
-        assertEquals("gemini-3.6-flash+raw-key-2", attempts.get(1));
-        assertFalse(attempts.toString().contains("gemini-3.8-flash"));
+        assertEquals("gemini-3.5-flash-lite+raw-key-1", attempts.get(0));
+        assertEquals("gemini-3.5-flash-lite+raw-key-2", attempts.get(1));
+        assertFalse(attempts.toString().contains("gemini-4-hydrogen"));
     }
 
     // =========================================================================

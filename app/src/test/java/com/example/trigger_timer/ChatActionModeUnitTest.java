@@ -892,8 +892,8 @@ public class ChatActionModeUnitTest {
     // =========================================================================
     @Test
     public void test29_phase1StabilityTestsContinueToPass() {
-        assertEquals("Global request deadline must remain 38,000ms",
-                38_000L, GeminiClient.REQUEST_GLOBAL_DEADLINE_MS);
+        assertEquals("Global request deadline must remain 55,000ms",
+                55_000L, GeminiClient.REQUEST_GLOBAL_DEADLINE_MS);
         assertEquals("Min attempt remaining deadline must remain 3,000ms",
                 3_000L, GeminiClient.MIN_ATTEMPT_REMAINING_MS);
     }
@@ -979,11 +979,8 @@ public class ChatActionModeUnitTest {
     @Test
     public void test32_modelPriorityRemainsExact() {
         List<String> expectedModels = Arrays.asList(
-                "gemini-3.6-flash",
-                "gemini-3.8-flash",
-                "gemini-3.7-flash",
-                "gemini-3.5-flash",
-                "gemini-2.5-flash"
+                "gemini-3.5-flash-lite",
+                "gemini-4-hydrogen"
         );
         assertEquals("Model fallback order must remain exact",
                 expectedModels, modelManager.getCandidateModels());
@@ -1030,8 +1027,8 @@ public class ChatActionModeUnitTest {
                 false
         );
 
-        assertEquals("Key 1 should be attempted first on 3.6", "gemini-3.6-flash:raw-key-1", attempts.get(0));
-        assertEquals("Key 2 should be attempted on 3.6 before model fallback", "gemini-3.6-flash:raw-key-2", attempts.get(1));
+        assertEquals("Key 1 should be attempted first on Lite", "gemini-3.5-flash-lite:raw-key-1", attempts.get(0));
+        assertEquals("Key 2 should be attempted on Lite before model fallback", "gemini-3.5-flash-lite:raw-key-2", attempts.get(1));
     }
 
     // =========================================================================
@@ -1232,5 +1229,45 @@ public class ChatActionModeUnitTest {
                 manager.getActiveCandidate());
         assertEquals(PendingCandidate.Type.RECIPE, manager.getActiveCandidate().getType());
         assertEquals("胸筋（下部重点）＆三頭筋", manager.getActiveCandidate().getRecipe().getName());
+    }
+
+    // =========================================================================
+    // Test 39: Raw JSON never leaks into chat on invalid card response
+    // =========================================================================
+    @Test
+    public void test39_rawJsonNeverLeaksIntoChatOnInvalidCardResponse() {
+        ApiKeyEntry key = createTestKey("k1", "Key 1", "raw1");
+        GeminiKeyManager keyManager = new GeminiKeyManager(Collections.singletonList(key));
+
+        String brokenJson = "{\"action\":\"create_recipe\",\"recipe\":{\"name\":\"空レシピ\",\"exercises\":[]}}";
+        MockGeminiClient mockClient = new MockGeminiClient(brokenJson);
+        GeminiChatManager manager = new GeminiChatManager(
+                null, null, keyManager, null, null, null, null, null,
+                mockClient, null, contextManager, null
+        );
+        manager.setMainHandler(null);
+        manager.setChatExecutor(Runnable::run);
+
+        manager.setChatActionMode(ChatActionMode.TRAINING_MENU);
+        manager.sendMessage("胸のメニュー作って");
+
+        List<ChatMessage> history = manager.getMessageHistory();
+        ChatMessage lastMsg = history.get(history.size() - 1);
+        assertEquals(ChatMessage.Sender.SYSTEM, lastMsg.getSender());
+        assertTrue("Failed card generation must be retryable", lastMsg.isRetryable());
+        assertFalse("Raw JSON must not leak into chat bubble", lastMsg.getText().contains("{"));
+    }
+
+    // =========================================================================
+    // Test 40: looksLikeRawJson detects raw JSON and ignores plain Japanese text
+    // =========================================================================
+    @Test
+    public void test40_looksLikeRawJsonDetection() {
+        assertTrue(GeminiResponseParser.looksLikeRawJson("{\"title\":\"test\"}"));
+        assertTrue(GeminiResponseParser.looksLikeRawJson("```json\n{\"a\":1}\n```"));
+        assertTrue(GeminiResponseParser.looksLikeRawJson("テキスト {\"exercises\":[]}"));
+        assertFalse(GeminiResponseParser.looksLikeRawJson("ベンチプレスを3セット行いましょう。"));
+        assertFalse(GeminiResponseParser.looksLikeRawJson(""));
+        assertFalse(GeminiResponseParser.looksLikeRawJson(null));
     }
 }

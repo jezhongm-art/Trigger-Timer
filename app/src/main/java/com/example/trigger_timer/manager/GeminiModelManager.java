@@ -22,33 +22,26 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.net.ssl.SSLException;
 
 /**
- * Manages Gemini AI model selection, 5-tier fallback hierarchy, temporary cooldown,
+ * Manages Gemini AI model selection, 2-tier fallback hierarchy, temporary cooldown,
  * and error eligibility classification:
- * - Primary Model: Gemini 3.6 Flash ("gemini-3.6-flash")
- * - Fallback Chain: 3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5
- * - Strictly prioritizes 3.6 Flash; falls back only when 3.6 is unavailable across all keys
- * - Restores 3.6 Flash immediately on subsequent requests once temporary cooldown expires
+ * - Main Model: Gemini 3.5 Flash-Lite ("gemini-3.5-flash-lite")
+ * - Advanced Model (manual switch): Gemini 4 Hydrogen ("gemini-4-hydrogen")
+ * - Prioritizes user-selected model; falls back to the alternate model only on outage/429/404/timeout
  */
 public class GeminiModelManager {
 
     private static final String TAG = "GeminiModelManager";
 
-    // 5-tier Model Hierarchy identifiers
-    public static final String PRIMARY_MODEL = "gemini-3.6-flash";
-    public static final String FALLBACK_MODEL_3_8 = "gemini-3.8-flash";
-    public static final String FALLBACK_MODEL_3_7 = "gemini-3.7-flash";
-    public static final String FALLBACK_MODEL_3_6 = "gemini-3.6-flash";
-    public static final String FALLBACK_MODEL_3_5 = "gemini-3.5-flash";
-    public static final String FALLBACK_MODEL_2_5 = "gemini-2.5-flash";
+    // 2-tier Model Hierarchy identifiers
+    public static final String MODEL_LITE = "gemini-3.5-flash-lite";
+    public static final String MODEL_ADVANCED = "gemini-4-hydrogen";
+    public static final String PRIMARY_MODEL = MODEL_LITE;
 
-    // Immutable ordered fallback hierarchy
+    // Immutable registered model list
     public static final List<String> MODEL_CHAIN = Collections.unmodifiableList(
             Arrays.asList(
-                    PRIMARY_MODEL,
-                    FALLBACK_MODEL_3_8,
-                    FALLBACK_MODEL_3_7,
-                    FALLBACK_MODEL_3_5,
-                    FALLBACK_MODEL_2_5
+                    MODEL_LITE,
+                    MODEL_ADVANCED
             )
     );
 
@@ -56,6 +49,8 @@ public class GeminiModelManager {
     public static final long DEFAULT_MODEL_COOLDOWN_MS = 60_000L;
 
     private static GeminiModelManager instance;
+
+    private volatile String selectedModel = MODEL_LITE;
 
     // Cooldown expiration timestamps (epoch ms)
     private final Map<String, Long> cooldownMap = new ConcurrentHashMap<>();
@@ -72,23 +67,75 @@ public class GeminiModelManager {
         return instance;
     }
 
+    public String getSelectedModel() {
+        return selectedModel;
+    }
+
+    public void setSelectedModel(String model) {
+        if (MODEL_ADVANCED.equals(model)) {
+            this.selectedModel = MODEL_ADVANCED;
+        } else {
+            this.selectedModel = MODEL_LITE;
+        }
+    }
+
+    public boolean isAdvancedModelSelected() {
+        return MODEL_ADVANCED.equals(selectedModel);
+    }
+
+    public static String getDisplayName(String model) {
+        if (MODEL_ADVANCED.equals(model)) {
+            return "Gemini 4 Hydrogen";
+        }
+        if (MODEL_LITE.equals(model)) {
+            return "Gemini 3.5 Flash-Lite";
+        }
+        return model != null ? model : "Gemini";
+    }
+
     /**
-     * Returns all registered models in priority order (3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5).
+     * Only Gemini 4 Hydrogen accepts explicit thinkingLevel tuning;
+     * Gemini 3.5 Flash-Lite defaults to minimal thinking and omits thinkingConfig.
+     */
+    public static boolean supportsThinkingLevel(String model) {
+        return MODEL_ADVANCED.equals(model);
+    }
+
+    /**
+     * Returns all registered models in default order (Lite -> Advanced).
      */
     public List<String> getAllRegisteredModels() {
         return MODEL_CHAIN;
     }
 
+    private List<String> getOrderedModelsForSelection() {
+        if (MODEL_ADVANCED.equals(selectedModel)) {
+            return Arrays.asList(MODEL_ADVANCED, MODEL_LITE);
+        }
+        return Arrays.asList(MODEL_LITE, MODEL_ADVANCED);
+    }
+
     /**
      * Returns candidate models for a new user request in priority order.
      * Models currently in cooldown are temporarily excluded from the returned candidates.
-     * When cooldown expires, 3.6 is automatically restored as the first candidate.
      */
     public synchronized List<String> getCandidateModels() {
+        return filterByCooldown(getOrderedModelsForSelection());
+    }
+
+    /**
+     * Returns candidate models for background tasks (e.g., conversation compression),
+     * always prioritizing the fast/low-cost Lite model.
+     */
+    public synchronized List<String> getBackgroundCandidateModels() {
+        return filterByCooldown(MODEL_CHAIN);
+    }
+
+    private List<String> filterByCooldown(List<String> orderedModels) {
         List<String> activeCandidates = new ArrayList<>();
         List<String> coolingDownCandidates = new ArrayList<>();
 
-        for (String model : MODEL_CHAIN) {
+        for (String model : orderedModels) {
             if (isModelCoolingDown(model)) {
                 coolingDownCandidates.add(model);
             } else {
@@ -179,8 +226,9 @@ public class GeminiModelManager {
      * during the current user request.
      */
     public synchronized String getNextFallbackModel(String currentModel, Set<String> triedModels) {
+        List<String> ordered = getOrderedModelsForSelection();
         if (currentModel == null) {
-            for (String model : MODEL_CHAIN) {
+            for (String model : ordered) {
                 if (triedModels == null || !triedModels.contains(model)) {
                     return model;
                 }
@@ -188,7 +236,7 @@ public class GeminiModelManager {
             return null;
         }
         boolean foundCurrent = false;
-        for (String model : MODEL_CHAIN) {
+        for (String model : ordered) {
             if (model.equals(currentModel)) {
                 foundCurrent = true;
                 continue;
@@ -202,7 +250,6 @@ public class GeminiModelManager {
 
     /**
      * Verifies if a given model supports Structured Output JSON mode.
-     * All 5 models in the hierarchy support responseMimeType("application/json").
      */
     public boolean supportsStructuredOutput(String model) {
         if (model == null) return false;

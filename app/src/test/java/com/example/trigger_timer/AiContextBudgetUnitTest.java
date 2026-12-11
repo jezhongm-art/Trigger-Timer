@@ -756,23 +756,20 @@ public class AiContextBudgetUnitTest {
     // =========================================================================
     @Test
     public void test20_phase1TimeoutDeadlineBehaviorRemainsIntact() {
-        assertEquals("Global deadline must remain 38,000ms", 38_000L, GeminiClient.REQUEST_GLOBAL_DEADLINE_MS);
+        assertEquals("Global deadline must remain 55,000ms", 55_000L, GeminiClient.REQUEST_GLOBAL_DEADLINE_MS);
         assertEquals("Min attempt remaining budget must remain 3,000ms", 3_000L, GeminiClient.MIN_ATTEMPT_REMAINING_MS);
     }
 
     // =========================================================================
-    // Test 21: Model priority remains exactly: 3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5
+    // Test 21: Model priority remains exactly: Lite -> Hydrogen
     // =========================================================================
     @Test
     public void test21_modelPriorityRemainsExact() {
         List<String> expectedModels = Arrays.asList(
-                "gemini-3.6-flash",
-                "gemini-3.8-flash",
-                "gemini-3.7-flash",
-                "gemini-3.5-flash",
-                "gemini-2.5-flash"
+                "gemini-3.5-flash-lite",
+                "gemini-4-hydrogen"
         );
-        assertEquals("Candidate model priority must remain exactly 3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5",
+        assertEquals("Candidate model priority must remain Lite -> Hydrogen",
                 expectedModels, modelManager.getCandidateModels());
     }
 
@@ -819,7 +816,7 @@ public class AiContextBudgetUnitTest {
         );
 
         // Verification: Key 1 was tried on 3.6, then Key 2 was tried on 3.6 (key rotation on same model before fallback!)
-        assertEquals("Key 1 should be attempted first on 3.6", "gemini-3.6-flash:raw-key-1", attempts.get(0));
-        assertEquals("Key 2 should be attempted on 3.6 before model fallback", "gemini-3.6-flash:raw-key-2", attempts.get(1));
+        assertEquals("Key 1 should be attempted first on Lite", "gemini-3.5-flash-lite:raw-key-1", attempts.get(0));
+        assertEquals("Key 2 should be attempted on Lite before model fallback", "gemini-3.5-flash-lite:raw-key-2", attempts.get(1));
     }
 }
