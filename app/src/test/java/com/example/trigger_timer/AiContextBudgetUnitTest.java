@@ -819,4 +819,60 @@ public class AiContextBudgetUnitTest {
         assertEquals("Key 1 should be attempted first on Lite", "gemini-3.5-flash-lite:raw-key-1", attempts.get(0));
         assertEquals("Key 2 should be attempted on Lite before model fallback", "gemini-3.5-flash-lite:raw-key-2", attempts.get(1));
     }
+
+    private GeminiChatManager createManagerWithSixMessages(ConversationContextManager ctx, List<ChatMessage> out) {
+        GeminiChatManager manager = new GeminiChatManager(
+                null, null, null, null, null, null, null, null,
+                new GeminiClient(), null, ctx, null);
+        manager.setMainHandler(null);
+        manager.setChatExecutor(Runnable::run);
+        for (int i = 0; i < 6; i++) {
+            ChatMessage m = new ChatMessage(i % 2 == 0 ? ChatMessage.Sender.USER : ChatMessage.Sender.AI,
+                    "履歴メッセージ番号" + i);
+            out.add(m);
+            manager.addMessageForTesting(m);
+        }
+        return manager;
+    }
+
+    @Test
+    public void testDeleteInsideCompressedRangeShiftsCompressedCount() {
+        ConversationContextManager ctx = new ConversationContextManager();
+        List<ChatMessage> msgs = new ArrayList<>();
+        GeminiChatManager manager = createManagerWithSixMessages(ctx, msgs);
+        ctx.onCompressionComplete(4);
+
+        assertTrue(manager.deleteMessage(msgs.get(1)));
+
+        assertEquals(3, ctx.getCompressedMessageCount());
+        FinalizedAiContext context = ctx.buildFinalizedContext("sys", manager.getMessageHistory(), "新しい質問",
+                ContextScope.NONE, null, NutritionScope.NONE, null, null);
+        boolean containsOriginalIndex4 = false;
+        for (ChatMessage m : context.getBudgetedMessages()) {
+            if (m.getId().equals(msgs.get(4).getId())) containsOriginalIndex4 = true;
+        }
+        assertTrue("Uncompressed message must stay in AI context after deletion", containsOriginalIndex4);
+    }
+
+    @Test
+    public void testDeleteInsideUncompressedRangeKeepsCompressedCount() {
+        ConversationContextManager ctx = new ConversationContextManager();
+        List<ChatMessage> msgs = new ArrayList<>();
+        GeminiChatManager manager = createManagerWithSixMessages(ctx, msgs);
+        ctx.onCompressionComplete(4);
+
+        assertTrue(manager.deleteMessage(msgs.get(4)));
+
+        assertEquals(4, ctx.getCompressedMessageCount());
+    }
+
+    @Test
+    public void testOnMessageDeletedAtClampsToRemainingSize() {
+        ConversationContextManager ctx = new ConversationContextManager();
+        ctx.onCompressionComplete(5);
+        ctx.onMessageDeletedAt(5, 3);
+        assertEquals(3, ctx.getCompressedMessageCount());
+        ctx.onMessageDeletedAt(-1, 0);
+        assertEquals(3, ctx.getCompressedMessageCount());
+    }
 }

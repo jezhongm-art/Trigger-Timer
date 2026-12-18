@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Builds structured hierarchical prompt context for Gemini 3.8 Flash:
+ * Builds structured hierarchical prompt context for Gemini AI (gemini-3.5-flash-lite / gemini-4-hydrogen):
  * 1. Role & Anti-hallucination rules
  * 2. Separation of normal chat (plain text) and recipe creation (Structured Output JSON)
  * 3. Scoped recipe context:
@@ -519,7 +519,54 @@ public class GeminiPromptBuilder {
         sb.append("あなたはトレーニングタイマーアプリ「Trigger Timer」のパーソナルトレーニングAIです。\n");
         sb.append("ユーザーの要望に合わせた最適なトレーニングレシピを設計し、指定のStructured Output JSON形式で出力してください。\n\n");
         sb.append(getActionModeInstruction(ChatActionMode.TRAINING_MENU));
+        appendRecipeRulesAndSchema(sb);
 
+        // Scoped Recipe Context Data (if referencing another recipe as baseline)
+        if (scope != ContextScope.NONE && targetRecipe != null) {
+            sb.append("【ベースとなる参照中のトレーニングレシピデータ】\n");
+            sb.append(formatCompactRecipe(targetRecipe)).append("\n");
+        }
+
+        // Long-term Memory & Compressed History
+        if (longTermMemory != null && !longTermMemory.isEmpty()) {
+            sb.append(longTermMemory.toPromptContextText()).append("\n");
+        }
+
+        return sb.toString();
+    }
+
+    /**
+     * Builds the photo-based training recipe generation prompt (ChatActionMode.TRAINING_MENU).
+     * Uses the exact same rules and JSON schema example as buildRecipeGenerationInstruction.
+     */
+    public static String buildTrainingPhotoAnalysisPrompt(String userNote,
+                                                          ContextScope scope,
+                                                          TrainingRecipe targetRecipe,
+                                                          ConversationMemory longTermMemory) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("添付された画像（トレーニングメモ、メニュー表、器具の写真など）を読み取り・参考にして、アプリに登録できるトレーニングレシピを設計し、指定のStructured Output JSON形式で出力してください。\n\n");
+        sb.append(getActionModeInstruction(ChatActionMode.TRAINING_MENU));
+        appendRecipeRulesAndSchema(sb);
+
+        if (scope != ContextScope.NONE && targetRecipe != null) {
+            sb.append("【ベースとなる参照中のトレーニングレシピデータ】\n");
+            sb.append(formatCompactRecipe(targetRecipe)).append("\n");
+        }
+
+        if (longTermMemory != null && !longTermMemory.isEmpty()) {
+            sb.append(longTermMemory.toPromptContextText()).append("\n");
+        }
+
+        if (userNote != null && !userNote.trim().isEmpty()) {
+            sb.append("【ユーザーからの補足・要望】\n").append(userNote.trim()).append("\n");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Appends recipe creation rules and the JSON schema example shared by text and photo recipe generation.
+     */
+    private static void appendRecipeRulesAndSchema(StringBuilder sb) {
         sb.append("【作成ルール】\n");
         sb.append("1. アプリには「回数 (reps)」や「重量 (kg)」の概念はありません。「種目名」「セット数」「セット後の休憩インターバル秒数」のみを設定してください。\n");
         sb.append("2. 絵文字は一切使用しないでください。\n");
@@ -542,19 +589,6 @@ public class GeminiPromptBuilder {
         sb.append("    ]\n");
         sb.append("  }\n");
         sb.append("}\n\n");
-
-        // Scoped Recipe Context Data (if referencing another recipe as baseline)
-        if (scope != ContextScope.NONE && targetRecipe != null) {
-            sb.append("【ベースとなる参照中のトレーニングレシピデータ】\n");
-            sb.append(formatCompactRecipe(targetRecipe)).append("\n");
-        }
-
-        // Long-term Memory & Compressed History
-        if (longTermMemory != null && !longTermMemory.isEmpty()) {
-            sb.append(longTermMemory.toPromptContextText()).append("\n");
-        }
-
-        return sb.toString();
     }
 
     /**

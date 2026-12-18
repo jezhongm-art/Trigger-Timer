@@ -20,6 +20,8 @@ import com.example.trigger_timer.model.MealRecord;
 import com.example.trigger_timer.model.MealType;
 import com.google.android.material.button.MaterialButton;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -34,6 +36,8 @@ public class MealEditDialog extends Dialog {
     private final String targetDateString;
     private final MealRecord existingRecord;
     private final OnMealSavedListener listener;
+    private final boolean persistOnSave;
+    private String initialFoodNotesText = "";
 
     private TextView tvEditMealTitle;
     private RadioGroup rgMealType;
@@ -52,9 +56,19 @@ public class MealEditDialog extends Dialog {
 
     public MealEditDialog(@NonNull Context context, String targetDateString,
                           MealRecord existingRecord, OnMealSavedListener listener) {
+        this(context, targetDateString, existingRecord, true, listener);
+    }
+
+    /**
+     * @param persistOnSave false when the caller persists the edited copy itself (avoids double DB save)
+     */
+    public MealEditDialog(@NonNull Context context, String targetDateString,
+                          MealRecord existingRecord, boolean persistOnSave,
+                          OnMealSavedListener listener) {
         super(context);
         this.targetDateString = targetDateString;
         this.existingRecord = existingRecord;
+        this.persistOnSave = persistOnSave;
         this.listener = listener;
     }
 
@@ -95,7 +109,8 @@ public class MealEditDialog extends Dialog {
         if (existingRecord != null) {
             tvEditMealTitle.setText("食事記録の編集");
             etMealName.setText(existingRecord.getName());
-            etFoodItemsNote.setText(existingRecord.getFoodItemsSummary());
+            initialFoodNotesText = formatInitialFoodNotes(existingRecord);
+            etFoodItemsNote.setText(initialFoodNotesText);
 
             if (existingRecord.getCalories() != null) {
                 etCalories.setText(String.format(Locale.US, "%.0f", existingRecord.getCalories()));
@@ -147,27 +162,21 @@ public class MealEditDialog extends Dialog {
             Double fat = parseDouble(etFat.getText().toString().trim());
             Double carbs = parseDouble(etCarbs.getText().toString().trim());
 
-            MealRecord recordToSave = (existingRecord != null) ? existingRecord : new MealRecord();
+            MealRecord recordToSave = (existingRecord != null) ? existingRecord.createCopy() : new MealRecord();
             recordToSave.setDateString(targetDateString);
             recordToSave.setName(name);
             recordToSave.setMealType(type);
-            recordToSave.setNote(foodNotes);
             recordToSave.setCalories(calories);
             recordToSave.setProtein(protein);
             recordToSave.setFat(fat);
             recordToSave.setCarbohydrates(carbs);
             recordToSave.setUserModified(true);
+            applyFoodNotesUpdate(recordToSave, initialFoodNotesText, foodNotes);
 
-            // Update food items from foodNotes if entered
-            if (!foodNotes.isEmpty()) {
-                recordToSave.getFoodItems().clear();
-                String[] items = foodNotes.split("[,、\n]");
-                for (String itm : items) {
-                    String clean = itm.trim();
-                    if (!clean.isEmpty()) {
-                        recordToSave.addFoodItem(new FoodItem(clean, "", null, null, null, null));
-                    }
-                }
+            if (!persistOnSave) {
+                if (listener != null) listener.onMealSaved(recordToSave);
+                dismiss();
+                return;
             }
 
             MealRepository.getInstance(getContext()).saveMealRecord(recordToSave, new MealRepository.OperationCallback() {
@@ -192,6 +201,58 @@ public class MealEditDialog extends Dialog {
             return Double.parseDouble(str.trim());
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    private static final String NO_FOOD_ITEMS_LABEL = "食品明細なし";
+
+    /**
+     * Text shown initially in the food notes field. Never returns the display-only "食品明細なし" label.
+     */
+    public static String formatInitialFoodNotes(MealRecord record) {
+        if (record == null) return "";
+        if (!record.getFoodItems().isEmpty()) return record.getFoodItemsSummary();
+        return record.getNote() != null ? record.getNote().trim() : "";
+    }
+
+    /**
+     * Applies edited food notes while preserving portion and nutrients of existing FoodItems.
+     */
+    public static void applyFoodNotesUpdate(MealRecord recordToSave, String initialNotes, String editedNotes) {
+        String cleanInitial = initialNotes != null ? initialNotes.trim() : "";
+        String cleanEdited = editedNotes != null ? editedNotes.trim() : "";
+        recordToSave.setNote(cleanEdited);
+
+        if (cleanEdited.equals(cleanInitial)) return;
+        if (cleanEdited.isEmpty()) {
+            recordToSave.getFoodItems().clear();
+            return;
+        }
+
+        List<FoodItem> remaining = new ArrayList<>(recordToSave.getFoodItems());
+        recordToSave.getFoodItems().clear();
+        for (String token : cleanEdited.split("[,、\n]")) {
+            String clean = token.trim();
+            if (clean.isEmpty() || NO_FOOD_ITEMS_LABEL.equals(clean)) continue;
+            String baseName = clean.replaceFirst("\\s*[(（][^()（）]*[)）]\\s*$", "").trim();
+
+            FoodItem match = null;
+            for (FoodItem item : remaining) {
+                String label = item.getName();
+                if (item.getPortion() != null && !item.getPortion().isEmpty()) {
+                    label = label + " (" + item.getPortion() + ")";
+                }
+                if (clean.equals(label) || clean.equals(item.getName()) || baseName.equals(item.getName())) {
+                    match = item;
+                    break;
+                }
+            }
+            if (match != null) {
+                remaining.remove(match);
+                recordToSave.addFoodItem(match);
+            } else {
+                recordToSave.addFoodItem(new FoodItem(clean, "", null, null, null, null));
+            }
         }
     }
 }

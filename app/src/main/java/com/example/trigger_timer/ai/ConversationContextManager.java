@@ -528,6 +528,29 @@ public class ConversationContextManager {
         return compressedMessageCount;
     }
 
+    /**
+     * Keeps compressedMessageCount aligned after a single message is removed from history.
+     * Deleting inside the compressed prefix shifts the boundary left by one.
+     */
+    public synchronized void onMessageDeletedAt(int deletedIndex, int remainingHistorySize) {
+        if (deletedIndex < 0) return;
+        int newCount = this.compressedMessageCount;
+        if (deletedIndex < newCount) {
+            newCount = Math.max(0, newCount - 1);
+        }
+        if (newCount > remainingHistorySize) {
+            newCount = Math.max(0, remainingHistorySize);
+        }
+        if (newCount != this.compressedMessageCount) {
+            this.compressedMessageCount = newCount;
+            if (prefs != null) {
+                prefs.edit().putInt(KEY_COMPRESSED_COUNT, newCount).apply();
+            }
+            Log.d(TAG, "Adjusted compressedMessageCount after deletion at index="
+                    + deletedIndex + " -> " + newCount);
+        }
+    }
+
     // ─── Text Extraction & Token Estimation ───
 
     /**

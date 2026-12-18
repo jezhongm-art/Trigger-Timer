@@ -14,7 +14,7 @@ import java.util.List;
 
 /**
  * Parses Gemini response into either a standard chat message or an AI-generated TrainingRecipe.
- * For normal chat in Gemini 3.8 Flash, responses are plain text directly.
+ * For normal chat in Gemini AI (gemini-3.5-flash-lite / gemini-4-hydrogen), responses are plain text directly.
  * For recipe generation requests, responses are Structured Output JSON.
  */
 public class GeminiResponseParser {

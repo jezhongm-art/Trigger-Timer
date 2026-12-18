@@ -15,6 +15,7 @@ import android.support.v4.media.session.PlaybackStateCompat;
 import android.util.Log;
 import android.view.KeyEvent;
 
+import androidx.core.content.ContextCompat;
 import androidx.media.VolumeProviderCompat;
 
 import com.example.trigger_timer.model.TriggerEvent;
@@ -358,7 +359,13 @@ public class TriggerManager {
         if (volumeReceiver == null) {
             volumeReceiver = new VolumeChangeReceiver();
             IntentFilter filter = new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
-            appContext.registerReceiver(volumeReceiver, filter);
+            // VOLUME_CHANGED_ACTION is sent by the system process, so the receiver must be exported
+            ContextCompat.registerReceiver(
+                    appContext,
+                    volumeReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED
+            );
             Log.d(TAG, "VolumeChangeReceiver registered");
         }
     }

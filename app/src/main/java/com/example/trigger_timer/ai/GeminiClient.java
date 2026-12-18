@@ -525,13 +525,59 @@ public class GeminiClient {
                                  String userPrompt,
                                  GeminiCallback callback) {
 
+        executePhotoAnalysis("food_photo_analysis", imageBytes, mimeType,
+                GeminiPromptBuilder.buildFoodPhotoAnalysisPrompt(userPrompt),
+                null, true, buildMealResponseSchema(), false, callback);
+    }
+
+    /**
+     * Sends a generic photo consultation request (ChatActionMode.OFF): natural language reply,
+     * no JSON mode and no response schema.
+     */
+    public void analyzeGenericPhoto(byte[] imageBytes,
+                                    String mimeType,
+                                    String userPrompt,
+                                    String systemInstruction,
+                                    GeminiCallback callback) {
+        executePhotoAnalysis("generic_photo_analysis", imageBytes, mimeType,
+                GeminiPromptBuilder.buildGenericPhotoPrompt(ChatActionMode.OFF, userPrompt),
+                systemInstruction, false, null, false, callback);
+    }
+
+    /**
+     * Sends a training-menu photo analysis request (ChatActionMode.TRAINING_MENU) with
+     * Structured Output JSON constrained by the recipe schema.
+     */
+    public void analyzeTrainingPhoto(byte[] imageBytes,
+                                     String mimeType,
+                                     String userPrompt,
+                                     String promptInstruction,
+                                     GeminiCallback callback) {
+        String prompt = (promptInstruction != null && !promptInstruction.trim().isEmpty())
+                ? promptInstruction
+                : GeminiPromptBuilder.buildTrainingPhotoAnalysisPrompt(userPrompt, ContextScope.NONE, null, null);
+        executePhotoAnalysis("training_photo_analysis", imageBytes, mimeType,
+                prompt, null, true, buildRecipeResponseSchema(), true, callback);
+    }
+
+    /**
+     * Shared multimodal pipeline: empty check, MIME fallback, global deadline, model fallback and key rotation.
+     */
+    private void executePhotoAnalysis(String operationName,
+                                      byte[] imageBytes,
+                                      String mimeType,
+                                      String prompt,
+                                      String systemInstruction,
+                                      boolean structured,
+                                      ImmutableMap<String, Object> schema,
+                                      boolean hasRecipeContext,
+                                      GeminiCallback callback) {
         if (imageBytes == null || imageBytes.length == 0) {
             postError(callback, "画像データが空です。写真を選択し直してください。");
             return;
         }
 
         String actualMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "image/jpeg";
-        String prompt = GeminiPromptBuilder.buildFoodPhotoAnalysisPrompt(userPrompt);
 
         List<Content> contents = new ArrayList<>();
         contents.add(Content.fromParts(
@@ -539,26 +585,25 @@ public class GeminiClient {
                 Part.fromText(prompt)
         ));
 
-        ImmutableMap<String, Object> mealSchema = buildMealResponseSchema();
         int estTokens = 1500;
 
         long startTime = System.currentTimeMillis();
         long deadlineEpochMs = startTime + REQUEST_GLOBAL_DEADLINE_MS;
 
         executeWithModelFallbackAndKeyRotation(
-                "food_photo_analysis",
+                operationName,
                 (client, rawKey, model) -> executeWithRetry(
                         client,
                         model,
                         contents,
-                        buildConfigForModel(model, null, true, mealSchema, true),
+                        buildConfigForModel(model, systemInstruction, structured, schema, structured),
                         callback,
                         deadlineEpochMs
                 ),
                 callback,
                 startTime,
                 estTokens,
-                false,
+                hasRecipeContext,
                 1,
                 false
         );
@@ -680,14 +725,14 @@ public class GeminiClient {
     }
 
     /**
-     * Core execution pipeline combining 5-tier linear model fallback with API key rotation:
-     * 1. Iterates through candidate models (3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5).
+     * Core execution pipeline combining 2-tier model fallback with API key rotation:
+     * 1. Iterates through candidate models (gemini-3.5-flash-lite / gemini-4-hydrogen, starting from the active selection).
      * 2. For each model, attempts all available enabled API keys in round-robin fashion.
-     * 3. On 429: Rotates API keys on the SAME model first to preserve 3.6 / higher models.
+     * 3. On 429: Rotates API keys on the SAME model first to preserve the active model.
      * 4. On 503 / Timeout: Executes transient retry on same key, then key rotation, and only falls back if all keys fail.
-     * 5. On 404 Model Not Found: Directly transitions to next model.
+     * 5. On 404 Model Not Found: Directly transitions to the alternate model.
      * 6. On Application bugs (400 Bad Request, NPE, etc.) or Network offline: Terminates immediately without fallback.
-     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts back to 3.6 when cooldown expires.
+     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts to the preferred model when cooldown expires.
      */
     public void executeWithModelFallbackAndKeyRotation(String operationName,
                                                        ContentCallableWithModel callable,
@@ -709,14 +754,14 @@ public class GeminiClient {
     }
 
     /**
-     * Core execution pipeline combining 5-tier linear model fallback with API key rotation:
-     * 1. Iterates through candidate models (3.6 -> 3.8 -> 3.7 -> 3.5 -> 2.5).
+     * Core execution pipeline combining 2-tier model fallback with API key rotation:
+     * 1. Iterates through candidate models (gemini-3.5-flash-lite / gemini-4-hydrogen, starting from the active selection).
      * 2. For each model, attempts all available enabled API keys in round-robin fashion.
-     * 3. On 429: Rotates API keys on the SAME model first to preserve 3.6 / higher models.
+     * 3. On 429: Rotates API keys on the SAME model first to preserve the active model.
      * 4. On 503 / Timeout: Long timeouts rotate key on same model without same-key retry; transient 503 has bounded retry.
-     * 5. On 404 Model Not Found: Directly transitions to next model.
+     * 5. On 404 Model Not Found: Directly transitions to the alternate model.
      * 6. On Application bugs (400 Bad Request, NPE, etc.) or Network offline: Terminates immediately without fallback.
-     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts back to 3.6 when cooldown expires.
+     * 7. Cooldown applied to failed models so subsequent requests temporarily skip them; reverts to the preferred model when cooldown expires.
      * 8. Request-level global deadline strictly dominates all retries, key rotations, and model fallbacks.
      * 9. Compression state is isolated (isolateState=true) so background failures never pollute foreground chat keys/models.
      */

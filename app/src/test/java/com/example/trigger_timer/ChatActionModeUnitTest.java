@@ -181,8 +181,23 @@ public class ChatActionModeUnitTest {
 
         @Override
         public void analyzeFoodPhoto(byte[] imageBytes, String mimeType, String prompt, GeminiCallback callback) {
+            lastPhotoMethod = "food";
             callback.onSuccess(responseToReturn);
         }
+
+        @Override
+        public void analyzeGenericPhoto(byte[] imageBytes, String mimeType, String prompt, String systemInstruction, GeminiCallback callback) {
+            lastPhotoMethod = "generic";
+            callback.onSuccess(responseToReturn);
+        }
+
+        @Override
+        public void analyzeTrainingPhoto(byte[] imageBytes, String mimeType, String prompt, String promptInstruction, GeminiCallback callback) {
+            lastPhotoMethod = "training";
+            callback.onSuccess(responseToReturn);
+        }
+
+        String lastPhotoMethod;
     }
 
     // =========================================================================
@@ -1269,5 +1284,95 @@ public class ChatActionModeUnitTest {
         assertFalse(GeminiResponseParser.looksLikeRawJson("ベンチプレスを3セット行いましょう。"));
         assertFalse(GeminiResponseParser.looksLikeRawJson(""));
         assertFalse(GeminiResponseParser.looksLikeRawJson(null));
+    }
+
+    private GeminiChatManager createPhotoManager(MockGeminiClient client, ChatActionMode mode) {
+        GeminiKeyManager keyManager = new GeminiKeyManager(Collections.singletonList(createTestKey("k1", "Key 1", "raw1")));
+        GeminiChatManager manager = new GeminiChatManager(
+                null, null, keyManager, null, null, null, null, null,
+                client, null, contextManager, null
+        );
+        manager.setMainHandler(null);
+        manager.setChatExecutor(Runnable::run);
+        manager.setChatActionMode(mode);
+        return manager;
+    }
+
+    // =========================================================================
+    // Test 41: OFF photo routes to analyzeGenericPhoto and never creates a card
+    // =========================================================================
+    @Test
+    public void test41_offModePhotoUsesGenericAnalysisWithoutCandidate() {
+        // Even a meal-shaped JSON reply must not become a card in OFF mode
+        MockGeminiClient mockClient = new MockGeminiClient(createSampleMealJson());
+        GeminiChatManager manager = createPhotoManager(mockClient, ChatActionMode.OFF);
+
+        manager.sendPhotoMessage(new byte[]{1, 2, 3}, "この写真は何？");
+
+        assertEquals("generic", mockClient.lastPhotoMethod);
+        assertNull("OFF photo must not create candidate", manager.getActiveCandidate());
+        List<ChatMessage> history = manager.getMessageHistory();
+        ChatMessage last = history.get(history.size() - 1);
+        assertEquals(ChatMessage.Sender.AI, last.getSender());
+        assertNull(last.getProposedMealRecord());
+        assertNull(last.getProposedRecipe());
+        assertNull(last.getCandidateId());
+        assertFalse(manager.isLoading());
+    }
+
+    // =========================================================================
+    // Test 42: TRAINING_MENU photo routes to analyzeTrainingPhoto and creates a RECIPE draft
+    // =========================================================================
+    @Test
+    public void test42_trainingMenuPhotoCreatesRecipeCandidate() {
+        MockGeminiClient mockClient = new MockGeminiClient(createSampleRecipeJson());
+        GeminiChatManager manager = createPhotoManager(mockClient, ChatActionMode.TRAINING_MENU);
+
+        manager.sendPhotoMessage(new byte[]{1, 2, 3}, "");
+
+        assertEquals("training", mockClient.lastPhotoMethod);
+        PendingCandidate candidate = manager.getActiveCandidate();
+        assertNotNull(candidate);
+        assertEquals(PendingCandidate.Type.RECIPE, candidate.getType());
+        assertEquals(PendingCandidate.State.DRAFT, candidate.getState());
+        ChatMessage last = manager.getMessageHistory().get(manager.getMessageHistory().size() - 1);
+        assertTrue(last.hasProposedRecipe());
+        assertEquals(PendingCandidate.State.DRAFT, last.getCandidateState());
+        // Default prompt is applied when user text is empty
+        assertEquals("この画像をもとにトレーニングメニューを作成してください。", manager.getMessageHistory().get(0).getText());
+    }
+
+    // =========================================================================
+    // Test 43: TRAINING_MENU photo with invalid / empty reply never leaks raw JSON
+    // =========================================================================
+    @Test
+    public void test43_trainingMenuPhotoInvalidResponseShowsError() {
+        String brokenJson = "{\"action\":\"create_recipe\",\"recipe\":{\"name\":\"空レシピ\",\"exercises\":[]}}";
+        for (String response : Arrays.asList(brokenJson, "")) {
+            MockGeminiClient mockClient = new MockGeminiClient(response);
+            GeminiChatManager manager = createPhotoManager(mockClient, ChatActionMode.TRAINING_MENU);
+
+            manager.sendPhotoMessage(new byte[]{1, 2, 3}, "メニュー表です");
+
+            assertEquals("training", mockClient.lastPhotoMethod);
+            assertNull(manager.getActiveCandidate());
+            ChatMessage last = manager.getMessageHistory().get(manager.getMessageHistory().size() - 1);
+            assertEquals(ChatMessage.Sender.SYSTEM, last.getSender());
+            assertTrue(last.isError());
+            assertFalse("Raw JSON must not leak into chat", last.getText().contains("{"));
+        }
+    }
+
+    // =========================================================================
+    // Test 44: Training photo prompt shares the recipe schema and includes the user note
+    // =========================================================================
+    @Test
+    public void test44_trainingPhotoPromptContainsSchemaAndUserNote() {
+        String prompt = GeminiPromptBuilder.buildTrainingPhotoAnalysisPrompt("胸中心で", ContextScope.NONE, null, null);
+        assertTrue(prompt.contains("【CHAT_ACTION_MODE: TRAINING_MENU】"));
+        assertTrue(prompt.contains("\"action\": \"create_recipe\""));
+        assertTrue(prompt.contains("【ユーザーからの補足・要望】\n胸中心で"));
+        assertTrue(GeminiPromptBuilder.buildRecipeGenerationInstruction(ContextScope.NONE, null, null)
+                .contains("\"intervalAfterSeconds\": 120"));
     }
 }

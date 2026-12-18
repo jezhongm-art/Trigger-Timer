@@ -514,6 +514,7 @@ public class GeminiKeyManager {
             entry.setCachedDecryptedKey(decrypted);
             return decrypted;
         } catch (Exception e) {
+            entry.setLastStatusMessage("復号エラー（再登録が必要）");
             Log.e(TAG, "Failed to decrypt key: " + entry.getName(), e);
             return null;
         }

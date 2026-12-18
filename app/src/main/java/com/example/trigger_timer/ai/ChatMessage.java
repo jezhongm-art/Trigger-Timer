@@ -38,8 +38,11 @@ public class ChatMessage {
     private boolean isMealSaved = false;
     private boolean isMealDiscarded = false;
 
-    // Attached image thumbnail (Base64 string)
+    // Attached image thumbnail (Base64 string, legacy / no-Context fallback)
     private String imageBase64;
+
+    // Attached image stored as internal JPEG file (preferred)
+    private String imageFilePath;
 
     // Retry support for network failure
     private boolean isRetryable = false;
@@ -192,8 +195,17 @@ public class ChatMessage {
         this.imageBase64 = imageBase64;
     }
 
+    public String getImageFilePath() {
+        return imageFilePath;
+    }
+
+    public void setImageFilePath(String imageFilePath) {
+        this.imageFilePath = imageFilePath;
+    }
+
     public boolean hasImage() {
-        return imageBase64 != null && !imageBase64.isEmpty();
+        return (imageFilePath != null && !imageFilePath.isEmpty())
+                || (imageBase64 != null && !imageBase64.isEmpty());
     }
 
     public boolean isRetryable() {
@@ -243,7 +255,10 @@ public class ChatMessage {
         obj.put("isMealSaved", isMealSaved);
         obj.put("isMealDiscarded", isMealDiscarded);
         obj.put("isRetryable", isRetryable);
-        if (imageBase64 != null) {
+        if (imageFilePath != null && !imageFilePath.isEmpty()) {
+            // File-backed images never inline Base64 into SharedPreferences
+            obj.put("imageFilePath", imageFilePath);
+        } else if (imageBase64 != null) {
             obj.put("imageBase64", imageBase64);
         }
         if (retryUserText != null) {
@@ -286,6 +301,7 @@ public class ChatMessage {
             boolean isMealSaved = obj.optBoolean("isMealSaved", false);
             boolean isMealDiscarded = obj.optBoolean("isMealDiscarded", false);
             String imageBase64 = obj.has("imageBase64") ? obj.getString("imageBase64") : null;
+            String imageFilePath = obj.has("imageFilePath") && !obj.isNull("imageFilePath") ? obj.optString("imageFilePath", null) : null;
             boolean isRetryable = obj.optBoolean("isRetryable", false);
             String retryUserText = obj.has("retryUserText") ? obj.getString("retryUserText") : null;
 
@@ -331,6 +347,7 @@ public class ChatMessage {
                     imageBase64, isRetryable, retryUserText);
             msg.setCandidateId(candidateId);
             msg.setCandidateState(candidateState);
+            msg.setImageFilePath(imageFilePath);
             return msg;
         } catch (Exception e) {
             Log.e(TAG, "Failed to parse ChatMessage from JSON", e);

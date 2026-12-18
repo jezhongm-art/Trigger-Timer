@@ -247,6 +247,7 @@ public class GeminiChatThreadingUnitTest {
                 mockClient, null, null, null);
         chatManager.setMainHandler(null);
         chatManager.setChatExecutor(testChatExecutor);
+        chatManager.setChatActionMode(com.example.trigger_timer.ai.ChatActionMode.MEAL);
 
         // Send photo message
         chatManager.sendPhotoMessage(dummyPhotoBytes, "食事の解析");

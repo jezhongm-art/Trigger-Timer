@@ -491,10 +491,11 @@ public class GeminiChatManager {
 
         ChatMessage welcome = new ChatMessage(
                 ChatMessage.Sender.AI,
-                "こんにちは！Trigger TimerのAIアシスタントです（Gemini 3.8 Flash連携）。\n\n" +
-                        "筋トレ理論、フォーム、休養、栄養などの一般的な相談はもちろん、メニューの提案や既存レシピの確認・解説も行えます。\n\n" +
-                        "上部の参照切り替えから「参照しない（一般会話）」「現在のレシピ」「レシピを選択」を切り替えることができます。\n" +
-                        "「背中のトレーニングを作って。懸垂3セット2分休憩、ダンベルロウ3セット1分半」のように依頼すると、新しいトレーニングレシピを自動生成してアプリに追加することも可能です。"
+                "こんにちは！Trigger TimerのAIアシスタントです（Gemini AI連携）。\n\n" +
+                        "筋トレ理論、フォーム、休養、栄養などの一般的な相談はもちろん、トレーニングメニューの作成や食事記録・栄養解析も行えます。\n\n" +
+                        "・上部のモデル切替から「3.5 Lite（高速）」と「4 Hydrogen（高精度）」を切り替えられます。\n" +
+                        "・モード切替を「食事」または「トレーニングメニュー」にすると、登録用カードを自動生成できます。\n" +
+                        "・参照設定から「レシピ」「食事記録」の参照対象を選択できます。"
         );
         messageHistory.add(welcome);
         if (historyRepository != null) {
@@ -504,13 +505,7 @@ public class GeminiChatManager {
     }
 
     /**
-     * Sends a new user message to Gemini 3.8 Flash.
-     *
-     * Flow:
-     * 1. Persist user message to complete history immediately (UI instant)
-     * 2. Build AI context from ConversationContextManager (0ms, no API call)
-     * 3. Send Chat API (1 call, auto-rotates keys on 429)
-     * 4. On success: persist AI response, check if deferred compression needed
+     * Returns the most recent unsaved AI-proposed meal message for modification handling.
      */
     public synchronized ChatMessage getRecentUnsavedProposedMeal() {
         if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.MEAL && activeCandidate.isModifiable()) {
@@ -530,7 +525,7 @@ public class GeminiChatManager {
     }
 
     /**
-     * Sends a new user message to Gemini 3.8 Flash.
+     * Sends a new user message to Gemini AI (gemini-3.5-flash-lite / gemini-4-hydrogen).
      *
      * Flow:
      * 1. Check expiration of active candidate
@@ -1104,13 +1099,26 @@ public class GeminiChatManager {
         if (messageId == null) return false;
 
         boolean removed = false;
-        java.util.Iterator<ChatMessage> iterator = messageHistory.iterator();
-        while (iterator.hasNext()) {
-            ChatMessage msg = iterator.next();
+        int removedIndex = -1;
+        ChatMessage removedMsg = null;
+        for (int i = 0; i < messageHistory.size(); i++) {
+            ChatMessage msg = messageHistory.get(i);
             if (msg != null && messageId.equals(msg.getId())) {
-                iterator.remove();
-                removed = true;
+                removedIndex = i;
+                removedMsg = msg;
                 break;
+            }
+        }
+        if (removedIndex >= 0) {
+            messageHistory.remove(removedIndex);
+            removed = true;
+            if (contextManager != null) {
+                contextManager.onMessageDeletedAt(removedIndex, messageHistory.size());
+            }
+            final String imagePath = removedMsg.getImageFilePath();
+            if (imagePath != null && !imagePath.isEmpty()) {
+                Executor exec = (chatExecutor != null) ? chatExecutor : Runnable::run;
+                exec.execute(() -> ChatImageStorage.deleteImage(imagePath));
             }
         }
 
@@ -1122,6 +1130,9 @@ public class GeminiChatManager {
             }
 
             if (messageHistory.isEmpty()) {
+                if (contextManager != null) {
+                    contextManager.resetState();
+                }
                 initWelcomeMessage();
             }
 
@@ -1145,6 +1156,11 @@ public class GeminiChatManager {
         messageHistory.clear();
         if (historyRepository != null) {
             historyRepository.clearHistory();
+        }
+        if (appContext != null) {
+            // Idempotent with the repository-side cleanup
+            Executor exec = (chatExecutor != null) ? chatExecutor : Runnable::run;
+            exec.execute(() -> ChatImageStorage.clearAllImages(appContext));
         }
         if (memoryManager != null) {
             memoryManager.clearMemory();
@@ -1183,7 +1199,9 @@ public class GeminiChatManager {
     }
 
     /**
-     * Sends a food photo multimodal analysis message to Gemini 3.8 Flash.
+     * Sends a photo message routed by ChatActionMode:
+     * OFF = generic photo consultation (plain text), MEAL = food analysis (meal card),
+     * TRAINING_MENU = training recipe generation from the image (recipe card).
      */
     public synchronized void sendPhotoMessage(byte[] imageBytes, String userPrompt) {
         if (imageBytes == null || imageBytes.length == 0 || isLoading) {
@@ -1210,20 +1228,39 @@ public class GeminiChatManager {
         }
 
         setLoading(true);
-        notifyRetryState(photoMode == ChatActionMode.MEAL ? "食事写真を解析中..." : "写真を解析中...");
+        String loadingText;
+        String defaultPrompt;
+        if (photoMode == ChatActionMode.MEAL) {
+            loadingText = "食事写真を解析中...";
+            defaultPrompt = "この食事の写真を解析して、内容と推定栄養素を教えてください。";
+        } else if (photoMode == ChatActionMode.TRAINING_MENU) {
+            loadingText = "画像からトレーニングメニューを解析中...";
+            defaultPrompt = "この画像をもとにトレーニングメニューを作成してください。";
+        } else {
+            loadingText = "写真を解析中...";
+            defaultPrompt = "この写真について教えてください。";
+        }
+        notifyRetryState(loadingText);
 
         Executor exec = (chatExecutor != null) ? chatExecutor : Runnable::run;
         exec.execute(() -> {
             try {
-                String base64Image = ImageUtils.encodeToBase64(imageBytes);
-                String defaultPrompt = (photoMode == ChatActionMode.MEAL)
-                        ? "この食事の写真を解析して、内容と推定栄養素を教えてください。"
-                        : "この写真について教えてください。";
                 String promptText = (userPrompt != null && !userPrompt.trim().isEmpty())
                         ? userPrompt.trim()
                         : defaultPrompt;
 
-                ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, promptText, base64Image);
+                ChatMessage userMessage = new ChatMessage(ChatMessage.Sender.USER, promptText);
+                if (appContext != null) {
+                    String savedPath = ChatImageStorage.saveJpeg(appContext, userMessage.getId(), imageBytes);
+                    if (savedPath != null) {
+                        userMessage.setImageFilePath(savedPath);
+                    } else {
+                        userMessage.setImageBase64(ImageUtils.encodeToBase64(imageBytes));
+                    }
+                } else {
+                    // Unit test environment without Android Context (preserves GeminiChatThreadingUnitTest.test4)
+                    userMessage.setImageBase64(ImageUtils.encodeToBase64(imageBytes));
+                }
                 synchronized (GeminiChatManager.this) {
                     messageHistory.add(userMessage);
                     if (historyRepository != null) {
@@ -1232,16 +1269,26 @@ public class GeminiChatManager {
                 }
                 notifyMessageAdded(userMessage);
 
-                geminiClient.analyzeFoodPhoto(imageBytes, "image/jpeg", promptText, new GeminiClient.GeminiCallback() {
+                GeminiClient.GeminiCallback photoCallback = new GeminiClient.GeminiCallback() {
                     @Override
                     public void onSuccess(String responseText) {
                         setLoading(false);
                         notifyRetryState(null);
 
                         try {
-                            GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
                             ChatMessage aiMessage;
+                            if (photoMode == ChatActionMode.OFF) {
+                                // OFF: plain natural-language reply, never a candidate card
+                                String text = responseText != null ? responseText.trim() : "";
+                                aiMessage = text.isEmpty()
+                                        ? new ChatMessage(ChatMessage.Sender.SYSTEM, "写真への回答を取得できませんでした。再度お試しください。", true)
+                                        : new ChatMessage(ChatMessage.Sender.AI, text);
+                            } else {
+                            GeminiResponseParser.ParsedResponse parsed = GeminiResponseParser.parse(responseText);
                             if (parsed.hasProposedMealRecord() && photoMode == ChatActionMode.MEAL) {
+                                if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.MEAL) {
+                                    activeCandidate.markDiscarded();
+                                }
                                 aiMessage = new ChatMessage(
                                         ChatMessage.Sender.AI,
                                         parsed.getMessageText().isEmpty() ? "食事内容と栄養素を推定しました。内容を確認し、食事記録として保存できます。" : parsed.getMessageText(),
@@ -1252,6 +1299,9 @@ public class GeminiChatManager {
                                 aiMessage.setCandidateId(newCandidate.getId());
                                 aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
                             } else if (parsed.hasProposedRecipe() && photoMode == ChatActionMode.TRAINING_MENU) {
+                                if (activeCandidate != null && activeCandidate.getType() == PendingCandidate.Type.RECIPE) {
+                                    activeCandidate.markDiscarded();
+                                }
                                 aiMessage = new ChatMessage(
                                         ChatMessage.Sender.AI,
                                         parsed.getMessageText().isEmpty() ? "画像からトレーニングメニューを作成しました。" : parsed.getMessageText(),
@@ -1262,11 +1312,11 @@ public class GeminiChatManager {
                                 aiMessage.setCandidateId(newCandidate.getId());
                                 aiMessage.setCandidateState(PendingCandidate.State.DRAFT);
                             } else {
-                                boolean expectsStructuredCard = (photoMode == ChatActionMode.MEAL || photoMode == ChatActionMode.TRAINING_MENU);
+                                // MEAL / TRAINING_MENU always expect a structured card
                                 String msgText = parsed.getMessageText() != null ? parsed.getMessageText().trim() : "";
-                                if (expectsStructuredCard && (parsed.getValidationError() != null
+                                if (parsed.getValidationError() != null
                                         || GeminiResponseParser.looksLikeRawJson(msgText)
-                                        || msgText.isEmpty())) {
+                                        || msgText.isEmpty()) {
                                     String errText = (photoMode == ChatActionMode.TRAINING_MENU)
                                             ? "画像からのトレーニングメニュー生成に失敗しました。再度お試しください。"
                                             : "写真からの食事記録カード生成に失敗しました。再度お試しください。";
@@ -1274,6 +1324,7 @@ public class GeminiChatManager {
                                 } else {
                                     aiMessage = new ChatMessage(ChatMessage.Sender.AI, msgText);
                                 }
+                            }
                             }
 
                             synchronized (GeminiChatManager.this) {
@@ -1325,7 +1376,36 @@ public class GeminiChatManager {
                         notifyRetryState(GeminiModelManager.getDisplayName(fromModel) + " が混雑・制限中のため "
                                 + GeminiModelManager.getDisplayName(toModel) + " へ切り替え中...");
                     }
-                });
+                };
+
+                if (photoMode == ChatActionMode.MEAL) {
+                    geminiClient.analyzeFoodPhoto(imageBytes, "image/jpeg", promptText, photoCallback);
+                } else {
+                    ContextScope activeScope;
+                    NutritionScope activeNutritionScope;
+                    synchronized (GeminiChatManager.this) {
+                        activeScope = GeminiChatManager.this.contextScope;
+                        activeNutritionScope = GeminiChatManager.this.nutritionScope;
+                    }
+                    TrainingRecipe targetRecipe = resolveTargetRecipe(activeScope);
+                    com.example.trigger_timer.ai.model.ConversationMemory memory = (memoryManager != null) ? memoryManager.getMemory() : null;
+
+                    if (photoMode == ChatActionMode.TRAINING_MENU) {
+                        String instruction = GeminiPromptBuilder.buildTrainingPhotoAnalysisPrompt(promptText, activeScope, targetRecipe, memory);
+                        geminiClient.analyzeTrainingPhoto(imageBytes, "image/jpeg", promptText, instruction, photoCallback);
+                    } else {
+                        String nutritionContextText = null;
+                        if (activeNutritionScope != NutritionScope.NONE && nutritionCompressor != null) {
+                            String targetDate = getEffectiveNutritionDate();
+                            if (targetDate != null) {
+                                nutritionContextText = nutritionCompressor.buildCompactNutritionContext(targetDate);
+                            }
+                        }
+                        String systemInstruction = GeminiPromptBuilder.buildSystemInstruction(
+                                ChatActionMode.OFF, activeScope, targetRecipe, memory, activeNutritionScope, nutritionContextText);
+                        geminiClient.analyzeGenericPhoto(imageBytes, "image/jpeg", promptText, systemInstruction, photoCallback);
+                    }
+                }
             } catch (Throwable t) {
                 Log.e(TAG, "Unexpected error in sendPhotoMessage", t);
                 setLoading(false);
@@ -1340,6 +1420,23 @@ public class GeminiChatManager {
                 notifyMessageAdded(errMessage);
             }
         });
+    }
+
+    /**
+     * Resolves the referenced recipe for the given scope (falls back to NONE if the selected recipe was deleted).
+     */
+    private TrainingRecipe resolveTargetRecipe(ContextScope scope) {
+        if (scope == ContextScope.CURRENT_RECIPE) {
+            return (contextProvider != null) ? contextProvider.getCurrentRecipe() : null;
+        }
+        if (scope == ContextScope.SELECTED_RECIPE) {
+            TrainingRecipe recipe = getSelectedRecipe();
+            if (recipe == null) {
+                setContextScope(ContextScope.NONE);
+            }
+            return recipe;
+        }
+        return null;
     }
 
     public interface OnMealSavedCallback {

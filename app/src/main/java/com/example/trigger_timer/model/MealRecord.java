@@ -278,6 +278,20 @@ public class MealRecord {
         return sb.toString();
     }
 
+    /**
+     * Creates an independent deep copy (including FoodItem entries) so edits never mutate the original.
+     */
+    public MealRecord createCopy() {
+        MealRecord copy = new MealRecord(id, dateString, timestampMs, mealType, name, note,
+                calories, protein, fat, carbohydrates, fiber, sugar, salt,
+                estimationNote, sourceType, isUserModified);
+        for (FoodItem item : foodItems) {
+            copy.foodItems.add(new FoodItem(item.getId(), this.id, item.getName(), item.getPortion(),
+                    item.getCalories(), item.getProtein(), item.getFat(), item.getCarbohydrates()));
+        }
+        return copy;
+    }
+
     public JSONObject toJsonObject() throws JSONException {
         JSONObject obj = new JSONObject();
         obj.put("id", id);

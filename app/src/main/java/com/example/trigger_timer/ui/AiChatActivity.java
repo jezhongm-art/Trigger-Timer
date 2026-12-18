@@ -631,7 +631,7 @@ public class AiChatActivity extends AppCompatActivity implements
     @Override
     public void onLoadingStateChanged(boolean isLoading) {
         layoutLoadingBar.setVisibility(isLoading ? View.VISIBLE : View.GONE);
-        tvLoadingStatus.setText(attachedPhotoBytes != null ? "AIが食事写真を分析中..." : "AIが回答を作成中...");
+        tvLoadingStatus.setText("AIが回答を作成中...");
         btnSendMessage.setEnabled(!isLoading);
         etMessageInput.setEnabled(!isLoading);
         btnAttachPhoto.setEnabled(!isLoading);
@@ -725,7 +725,8 @@ public class AiChatActivity extends AppCompatActivity implements
     @Override
     public void onEditMeal(ChatMessage message, MealRecord mealRecord) {
         if (mealRecord == null) return;
-        new MealEditDialog(this, mealRecord.getDateString(), mealRecord, updatedMeal -> {
+        new MealEditDialog(this, mealRecord.getDateString(), mealRecord, false, updatedMeal -> {
+            message.setProposedMealRecord(updatedMeal);
             chatManager.saveProposedMeal(message, updatedMeal, savedMeal -> {
                 Toast.makeText(this, "編集した食事記録を保存しました", Toast.LENGTH_SHORT).show();
                 updateContextSummary();
@@ -762,5 +763,8 @@ public class AiChatActivity extends AppCompatActivity implements
     protected void onDestroy() {
         super.onDestroy();
         imageExecutor.shutdown();
+        if (chatAdapter != null) {
+            chatAdapter.release();
+        }
     }
 }

@@ -278,4 +278,82 @@ public class MealNutritionUnitTest {
         assertEquals(GeminiResponseParser.ParsedResponse.ACTION_CHAT, parsed.getAction());
         assertTrue(parsed.getMessageText().contains("何のお菓子をどれくらいの量"));
     }
+
+    private MealRecord createDetailedMeal() {
+        MealRecord meal = new MealRecord();
+        meal.setName("鶏むね定食");
+        meal.addFoodItem(new FoodItem("ご飯", "200g", 330.0, 5.0, 0.6, 74.0));
+        meal.addFoodItem(new FoodItem("鶏胸肉", "150g", 165.0, 34.5, 2.3, 0.0));
+        return meal;
+    }
+
+    @Test
+    public void testMealRecordCreateCopyIsDeep() {
+        MealRecord original = createDetailedMeal();
+        MealRecord copy = original.createCopy();
+
+        assertEquals(original.getId(), copy.getId());
+        assertEquals(original.getName(), copy.getName());
+        assertEquals(2, copy.getFoodItems().size());
+        assertTrue(copy.getFoodItems() != original.getFoodItems());
+        assertTrue(copy.getFoodItems().get(0) != original.getFoodItems().get(0));
+        assertEquals("200g", copy.getFoodItems().get(0).getPortion());
+        assertEquals(330.0, copy.getFoodItems().get(0).getCalories(), 0.001);
+
+        copy.getFoodItems().get(0).setCalories(999.0);
+        copy.getFoodItems().clear();
+        copy.setName("変更後");
+        assertEquals(2, original.getFoodItems().size());
+        assertEquals(330.0, original.getFoodItems().get(0).getCalories(), 0.001);
+        assertEquals("鶏むね定食", original.getName());
+    }
+
+    @Test
+    public void testFormatInitialFoodNotesNeverReturnsPlaceholder() {
+        MealRecord empty = new MealRecord();
+        assertEquals("食品明細なし", empty.getFoodItemsSummary());
+        assertEquals("", com.example.trigger_timer.ui.dialog.MealEditDialog.formatInitialFoodNotes(empty));
+        assertEquals("", com.example.trigger_timer.ui.dialog.MealEditDialog.formatInitialFoodNotes(null));
+        assertEquals("ご飯 (200g)、鶏胸肉 (150g)",
+                com.example.trigger_timer.ui.dialog.MealEditDialog.formatInitialFoodNotes(createDetailedMeal()));
+    }
+
+    @Test
+    public void testApplyFoodNotesUpdateUnchangedKeepsDetails() {
+        MealRecord meal = createDetailedMeal();
+        String initial = com.example.trigger_timer.ui.dialog.MealEditDialog.formatInitialFoodNotes(meal);
+
+        com.example.trigger_timer.ui.dialog.MealEditDialog.applyFoodNotesUpdate(meal, initial, initial);
+
+        assertEquals(2, meal.getFoodItems().size());
+        FoodItem rice = meal.getFoodItems().get(0);
+        assertEquals("200g", rice.getPortion());
+        assertEquals(330.0, rice.getCalories(), 0.001);
+        assertEquals(5.0, rice.getProtein(), 0.001);
+        assertEquals(0.6, rice.getFat(), 0.001);
+        assertEquals(74.0, rice.getCarbohydrates(), 0.001);
+    }
+
+    @Test
+    public void testApplyFoodNotesUpdateAddKeepsExistingNutrients() {
+        MealRecord meal = createDetailedMeal();
+        String initial = com.example.trigger_timer.ui.dialog.MealEditDialog.formatInitialFoodNotes(meal);
+
+        com.example.trigger_timer.ui.dialog.MealEditDialog.applyFoodNotesUpdate(
+                meal, initial, initial + "、味噌汁、食品明細なし");
+
+        assertEquals(3, meal.getFoodItems().size());
+        assertEquals(330.0, meal.getFoodItems().get(0).getCalories(), 0.001);
+        assertEquals(34.5, meal.getFoodItems().get(1).getProtein(), 0.001);
+        FoodItem added = meal.getFoodItems().get(2);
+        assertEquals("味噌汁", added.getName());
+        assertNull(added.getCalories());
+
+        // Removing an item and clearing the field
+        com.example.trigger_timer.ui.dialog.MealEditDialog.applyFoodNotesUpdate(meal, "x", "鶏胸肉");
+        assertEquals(1, meal.getFoodItems().size());
+        assertEquals("150g", meal.getFoodItems().get(0).getPortion());
+        com.example.trigger_timer.ui.dialog.MealEditDialog.applyFoodNotesUpdate(meal, "x", "");
+        assertTrue(meal.getFoodItems().isEmpty());
+    }
 }

@@ -51,7 +51,6 @@ dependencies {
     // Google GenAI SDK
     implementation("com.google.genai:google-genai:1.70.0")
     implementation("com.google.guava:guava:31.1-android")
-    implementation("org.jsoup:jsoup:1.17.2")
 
     testImplementation(libs.junit)
     testImplementation("org.json:json:20231013")

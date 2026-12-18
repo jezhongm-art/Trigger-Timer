@@ -1,8 +1,9 @@
 package com.example.trigger_timer.ui.adapter;
 
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.util.Base64;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.LruCache;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,6 +16,7 @@ import androidx.cardview.widget.CardView;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.trigger_timer.R;
+import com.example.trigger_timer.ai.ChatImageStorage;
 import com.example.trigger_timer.ai.ChatMessage;
 import com.example.trigger_timer.model.Exercise;
 import com.example.trigger_timer.model.ExerciseSetConfig;
@@ -26,6 +28,8 @@ import com.google.android.material.button.MaterialButton;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * RecyclerView Adapter for displaying AI chat messages, AI-proposed TrainingRecipe cards,
@@ -53,6 +57,21 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
     private final OnRecipeProposalActionListener recipeActionListener;
     private OnMealProposalActionListener mealActionListener;
     private OnMessageDeleteListener deleteListener;
+
+    // Off-main-thread thumbnail decoding with a bounded memory cache (KB units)
+    private final LruCache<String, Bitmap> bitmapCache = new LruCache<String, Bitmap>(
+            Math.max(1024, Math.min((int) (Runtime.getRuntime().maxMemory() / 1024 / 8), 8192))) {
+        @Override
+        protected int sizeOf(String key, Bitmap bitmap) {
+            return Math.max(1, bitmap.getByteCount() / 1024);
+        }
+    };
+    private final ExecutorService imageDecodeExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "chat-img-decode");
+        t.setDaemon(true);
+        return t;
+    });
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public ChatMessageAdapter(OnRecipeProposalActionListener listener) {
         this(listener, null);
@@ -158,19 +177,14 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
         holder.layoutProposedMealCard.setVisibility(View.GONE);
         holder.btnRetryMessage.setVisibility(View.GONE);
         holder.ivUserAttachedPhoto.setVisibility(View.GONE);
+        holder.ivUserAttachedPhoto.setTag(null);
+        holder.ivUserAttachedPhoto.setImageDrawable(null);
 
         if (msg.getSender() == ChatMessage.Sender.USER) {
             holder.layoutUserMessage.setVisibility(View.VISIBLE);
 
-            if (msg.hasImage() && msg.getImageBase64() != null) {
-                try {
-                    byte[] decodedBytes = Base64.decode(msg.getImageBase64(), Base64.DEFAULT);
-                    Bitmap bitmap = BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length);
-                    if (bitmap != null) {
-                        holder.ivUserAttachedPhoto.setImageBitmap(bitmap);
-                        holder.ivUserAttachedPhoto.setVisibility(View.VISIBLE);
-                    }
-                } catch (Exception ignored) {}
+            if (msg.hasImage()) {
+                bindUserImage(holder, msg);
             }
 
             if (msg.getText() != null && !msg.getText().trim().isEmpty()) {
@@ -313,6 +327,54 @@ public class ChatMessageAdapter extends RecyclerView.Adapter<ChatMessageAdapter.
                 });
             }
         }
+    }
+
+    private void bindUserImage(MessageViewHolder holder, ChatMessage msg) {
+        final String filePath = msg.getImageFilePath();
+        final String base64 = msg.getImageBase64();
+        final String cacheKey = (filePath != null && !filePath.isEmpty()) ? filePath : msg.getId();
+        final ImageView target = holder.ivUserAttachedPhoto;
+
+        Bitmap cached = bitmapCache.get(cacheKey);
+        if (cached != null) {
+            target.setImageBitmap(cached);
+            target.setVisibility(View.VISIBLE);
+            return;
+        }
+
+        target.setTag(cacheKey);
+        target.setVisibility(View.VISIBLE);
+        try {
+            imageDecodeExecutor.execute(() -> {
+                Bitmap bmp = null;
+                try {
+                    bmp = ChatImageStorage.decodeSampledFromFile(filePath, ChatImageStorage.THUMBNAIL_MAX_DIMENSION);
+                    if (bmp == null) {
+                        bmp = ChatImageStorage.decodeSampledFromBase64(base64, ChatImageStorage.THUMBNAIL_MAX_DIMENSION);
+                    }
+                } catch (Throwable ignored) {}
+                if (bmp != null) {
+                    bitmapCache.put(cacheKey, bmp);
+                }
+                final Bitmap result = bmp;
+                mainHandler.post(() -> {
+                    if (!cacheKey.equals(target.getTag())) return; // ViewHolder was recycled
+                    if (result != null) {
+                        target.setImageBitmap(result);
+                    } else {
+                        target.setVisibility(View.GONE);
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            target.setVisibility(View.GONE); // adapter already released
+        }
+    }
+
+    /** Stops background decoding and frees cached thumbnails; call from Activity.onDestroy(). */
+    public void release() {
+        imageDecodeExecutor.shutdownNow();
+        bitmapCache.evictAll();
     }
 
     private String formatExercisesDetail(TrainingRecipe recipe) {

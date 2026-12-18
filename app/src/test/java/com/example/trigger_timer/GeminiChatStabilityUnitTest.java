@@ -533,6 +533,8 @@ public class GeminiChatStabilityUnitTest {
         GeminiChatManager chatManager = new GeminiChatManager(
                 null, null, keyManager, null, null, null, null, null, throwingClient, null, null, null);
         chatManager.setMainHandler(null);
+        // Food-photo stub path is MEAL mode since OFF now routes to analyzeGenericPhoto
+        chatManager.setChatActionMode(com.example.trigger_timer.ai.ChatActionMode.MEAL);
 
         chatManager.sendPhotoMessage(new byte[]{1, 2, 3, 4}, "Analyze photo");
 
