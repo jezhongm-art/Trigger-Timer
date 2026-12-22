@@ -36,7 +36,7 @@ import java.util.Locale;
 /**
  * Activity displaying the monthly meal records calendar and daily nutrition aggregation.
  */
-public class NutritionCalendarActivity extends AppCompatActivity implements
+public class NutritionCalendarActivity extends BaseTriggerActivity implements
         CalendarDayAdapter.OnDayClickListener,
         MealRecordAdapter.OnMealActionListener,
         MealRepository.MealChangeListener {

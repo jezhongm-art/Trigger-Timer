@@ -27,7 +27,7 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 
 import java.util.List;
 
-public class RecipeListActivity extends AppCompatActivity implements RecipeListAdapter.OnRecipeActionListener {
+public class RecipeListActivity extends BaseTriggerActivity implements RecipeListAdapter.OnRecipeActionListener {
 
     private RecyclerView rvRecipes;
     private ExtendedFloatingActionButton fabCreateRecipe;

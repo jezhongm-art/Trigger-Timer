@@ -1,8 +1,11 @@
 package com.example.trigger_timer.manager;
 
 import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.ToneGenerator;
+import android.media.AudioTrack;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -14,21 +17,25 @@ import android.util.Log;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Handles audio ducking and completion sound effects when the timer reaches 00:00.
+ * Handles non-destructive AudioFocus ducking and silent-mode-safe completion chimes
+ * via AudioTrack (USAGE_MEDIA + CONTENT_TYPE_SONIFICATION) when the timer reaches 00:00.
  */
 public class AudioFeedbackManager {
     private static final String TAG = "AudioFeedbackManager";
-    private static final long COMPLETION_SOUND_DURATION_MS = 1000L; // ~1.0 second
-    private static final long VOLUME_RESTORE_SAFETY_MARGIN_MS = 300L;
+    private static final int SAMPLE_RATE_HZ = 44100;
+    private static final long COMPLETION_FEEDBACK_DURATION_MS = 800L;
 
     private static AudioFeedbackManager instance;
+    private static short[] cachedChimePcm;
+
     private final Context appContext;
     private final AudioManager audioManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean isPlayingFeedback = new AtomicBoolean(false);
 
-    private int savedOriginalVolume = -1;
-    private Runnable volumeRestoreRunnable = null;
+    private AudioTrack activeTrack = null;
+    private AudioFocusRequest activeFocusRequest = null;
+    private Runnable completionCleanupRunnable = null;
 
     private AudioFeedbackManager(Context context) {
         this.appContext = context.getApplicationContext();
@@ -43,19 +50,74 @@ public class AudioFeedbackManager {
     }
 
     /**
-     * Executes the completion feedback with a completion callback.
+     * Synthesizes a calm, clearly audible 2-tone warm bell chime (~720ms):
+     * A4 (440Hz, 220ms) -> 60ms gap -> D5 (587.33Hz, 380ms) -> 60ms trailing silence,
+     * with soft cosine attack, gentle 2nd harmonic warmth, and natural decay.
+     */
+    public static synchronized short[] generateCompletionChimePcm() {
+        if (cachedChimePcm != null) {
+            return cachedChimePcm;
+        }
+        int tone1Samples = (SAMPLE_RATE_HZ * 220) / 1000;
+        int gapSamples = (SAMPLE_RATE_HZ * 60) / 1000;
+        int tone2Samples = (SAMPLE_RATE_HZ * 380) / 1000;
+        int tailSamples = (SAMPLE_RATE_HZ * 60) / 1000;
+
+        short[] pcm = new short[tone1Samples + gapSamples + tone2Samples + tailSamples];
+        double amplitude = Short.MAX_VALUE * 0.90;
+
+        writeWarmToneSegment(pcm, 0, tone1Samples, 440.0, amplitude, 12, 30, 1.8);
+        writeWarmToneSegment(pcm, tone1Samples + gapSamples, tone2Samples, 587.33, amplitude, 12, 60, 2.4);
+
+        cachedChimePcm = pcm;
+        return pcm;
+    }
+
+    private static void writeWarmToneSegment(
+            short[] buffer,
+            int offset,
+            int length,
+            double freqHz,
+            double amplitude,
+            int fadeInMs,
+            int fadeOutMs,
+            double decayRate
+    ) {
+        int fadeInSamples = Math.min(length / 2, (SAMPLE_RATE_HZ * fadeInMs) / 1000);
+        int fadeOutSamples = Math.min(length / 2, (SAMPLE_RATE_HZ * fadeOutMs) / 1000);
+        double w = 2.0 * Math.PI * freqHz / SAMPLE_RATE_HZ;
+
+        for (int i = 0; i < length; i++) {
+            double progress = (double) i / length;
+            double env = Math.exp(-decayRate * progress);
+            if (fadeInSamples > 0 && i < fadeInSamples) {
+                env *= 0.5 * (1.0 - Math.cos(Math.PI * i / fadeInSamples));
+            }
+            if (fadeOutSamples > 0 && i >= length - fadeOutSamples) {
+                env *= (double) (length - 1 - i) / fadeOutSamples;
+            }
+            // Fundamental + soft, faster-decaying 2nd harmonic for warm clarity without harshness
+            double harmonic2 = 0.22 * Math.exp(-4.0 * progress) * Math.sin(2.0 * w * i);
+            double wave = (Math.sin(w * i) + harmonic2) / 1.22;
+            long sample = Math.round(wave * amplitude * Math.max(0.0, env));
+            buffer[offset + i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, sample));
+        }
+    }
+
+    /**
+     * Executes completion feedback (vibration + optional AudioFocus-ducked PCM chime) with callback.
      */
     public void playTimerCompletionFeedback(Runnable onComplete) {
         SettingsManager settings = SettingsManager.getInstance(appContext);
 
-        // 1. Vibration feedback
+        // 1. Vibration feedback (fires even if media volume is 0)
         if (settings.isVibrationEnabled()) {
             triggerVibration();
         }
 
-        // 2. Sound feedback with Media Volume Ducking
+        // 2. Sound feedback with transient AudioFocus ducking (never mutates OS STREAM_MUSIC volume)
         if (settings.isSoundEnabled()) {
-            triggerSoundWithDucking(onComplete);
+            triggerSoundWithAudioFocusDucking(onComplete);
         } else {
             if (onComplete != null) {
                 mainHandler.post(onComplete);
@@ -65,6 +127,19 @@ public class AudioFeedbackManager {
 
     public void playTimerCompletionFeedback() {
         playTimerCompletionFeedback(null);
+    }
+
+    /**
+     * Immediately stops any active completion chime, abandons AudioFocus, and cancels pending callbacks.
+     */
+    public synchronized void cancelFeedback() {
+        if (completionCleanupRunnable != null) {
+            mainHandler.removeCallbacks(completionCleanupRunnable);
+            completionCleanupRunnable = null;
+        }
+        releaseActiveTrackLocked();
+        abandonFocusLocked();
+        isPlayingFeedback.set(false);
     }
 
     private void triggerVibration() {
@@ -90,8 +165,7 @@ public class AudioFeedbackManager {
         }
     }
 
-    private void triggerSoundWithDucking(Runnable onComplete) {
-        // Prevent duplicate concurrent execution
+    private synchronized void triggerSoundWithAudioFocusDucking(Runnable onComplete) {
         if (!isPlayingFeedback.compareAndSet(false, true)) {
             Log.w(TAG, "Completion feedback is already playing, skipping duplicate trigger.");
             if (onComplete != null) {
@@ -100,113 +174,118 @@ public class AudioFeedbackManager {
             return;
         }
 
-        TriggerManager triggerManager = TriggerManager.getInstance(appContext);
-        SettingsManager settings = SettingsManager.getInstance(appContext);
-
         try {
-            boolean hasMusicVolume = false;
-            if (audioManager != null) {
-                int currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-                savedOriginalVolume = currentVol;
+            requestTransientDuckFocusLocked();
+            playCompletionChimeLocked();
 
-                if (currentVol > 0) {
-                    hasMusicVolume = true;
-                    // Suppress trigger detection so app's volume ducking won't trigger false Volume DOWN
-                    triggerManager.suppressSystemVolumeChanges(true);
-
-                    // Duck music volume to ~35% of original (at least 1 so music remains audible)
-                    int duckedVol = Math.max(1, (int) Math.round(currentVol * 0.35));
-                    Log.d(TAG, "Ducking media volume from " + currentVol + " to " + duckedVol);
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, duckedVol, 0);
-                }
+            if (completionCleanupRunnable != null) {
+                mainHandler.removeCallbacks(completionCleanupRunnable);
             }
 
-            // Play the 1-second distinct completion tone
-            playCompletionTone();
-
-            // Schedule restoration of media volume after completion sound finishes (~1.0s)
-            final boolean shouldRestoreVolume = hasMusicVolume;
-            int targetRestore = savedOriginalVolume;
-            if (settings.isTriggerMasterEnabled() && settings.getFixedVolumeIndex() >= 0) {
-                targetRestore = settings.getFixedVolumeIndex();
-            }
-
-            // Apply Smart Volume Anchor on restoration if target is MAX (e.g. 15/15 -> anchor to 14)
-            int maxVol = audioManager != null ? audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 15;
-            if (targetRestore >= maxVol && maxVol > 1) {
-                targetRestore = maxVol - 1;
-            } else if (targetRestore == 0 && maxVol > 1) {
-                targetRestore = 1;
-            }
-            final int volumeToRestore = targetRestore;
-
-            if (volumeRestoreRunnable != null) {
-                mainHandler.removeCallbacks(volumeRestoreRunnable);
-            }
-
-            volumeRestoreRunnable = () -> {
-                try {
-                    if (shouldRestoreVolume && audioManager != null) {
-                        Log.d(TAG, "Restoring media volume back to anchor: " + volumeToRestore);
-                        // Ensure volume events are suppressed while restoring so it won't trigger false Volume UP
-                        triggerManager.suppressSystemVolumeChanges(true);
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, volumeToRestore, 0);
-                    }
-                } catch (Exception e) {
-                    Log.e(TAG, "Failed to restore media volume", e);
-                } finally {
-                    savedOriginalVolume = -1;
+            completionCleanupRunnable = () -> {
+                synchronized (AudioFeedbackManager.this) {
+                    completionCleanupRunnable = null;
+                    releaseActiveTrackLocked();
+                    abandonFocusLocked();
                     isPlayingFeedback.set(false);
-                    volumeRestoreRunnable = null;
-
-                    // Ensure volume anchor is intact and un-suppress trigger detection after safety margin
-                    mainHandler.postDelayed(() -> {
-                        triggerManager.ensureVolumeAnchor();
-                        triggerManager.suppressSystemVolumeChanges(false);
-                        if (onComplete != null) {
-                            onComplete.run();
-                        }
-                    }, VOLUME_RESTORE_SAFETY_MARGIN_MS);
+                }
+                if (onComplete != null) {
+                    onComplete.run();
                 }
             };
-
-            mainHandler.postDelayed(volumeRestoreRunnable, COMPLETION_SOUND_DURATION_MS);
-
+            mainHandler.postDelayed(completionCleanupRunnable, COMPLETION_FEEDBACK_DURATION_MS);
         } catch (Exception e) {
-            Log.e(TAG, "Error during sound ducking feedback", e);
-            // Restore immediately if exception occurs
-            if (savedOriginalVolume >= 0 && audioManager != null) {
-                try {
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, savedOriginalVolume, 0);
-                } catch (Exception ignored) {}
-            }
-            savedOriginalVolume = -1;
+            Log.e(TAG, "Error playing completion chime feedback", e);
+            releaseActiveTrackLocked();
+            abandonFocusLocked();
             isPlayingFeedback.set(false);
-            triggerManager.suppressSystemVolumeChanges(false);
             if (onComplete != null) {
                 mainHandler.post(onComplete);
             }
         }
     }
 
-    /**
-     * Plays a high-clarity prompt tone (~1000ms total) using ToneGenerator.
-     */
-    private void playCompletionTone() {
+    private void requestTransientDuckFocusLocked() {
+        if (audioManager == null) {
+            return;
+        }
+        abandonFocusLocked();
         try {
-            // Using STREAM_NOTIFICATION so tone sounds clearly independent of STREAM_MUSIC ducking
-            ToneGenerator toneGen = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100);
-            toneGen.startTone(ToneGenerator.TONE_PROP_PROMPT, (int) (COMPLETION_SOUND_DURATION_MS - 50));
+            AudioAttributes focusAttrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
 
-            // Release ToneGenerator after tone ends
-            mainHandler.postDelayed(() -> {
-                try {
-                    toneGen.release();
-                } catch (Exception ignored) {}
-            }, COMPLETION_SOUND_DURATION_MS + 200);
+            AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(focusAttrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener(focusChange -> {
+                    })
+                    .build();
 
+            audioManager.requestAudioFocus(request);
+            activeFocusRequest = request;
         } catch (Exception e) {
-            Log.e(TAG, "Failed to play completion tone via ToneGenerator", e);
+            Log.e(TAG, "Failed to request transient duck AudioFocus", e);
+        }
+    }
+
+    private void abandonFocusLocked() {
+        if (audioManager != null && activeFocusRequest != null) {
+            try {
+                audioManager.abandonAudioFocusRequest(activeFocusRequest);
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to abandon AudioFocusRequest", e);
+            }
+            activeFocusRequest = null;
+        }
+    }
+
+    private void playCompletionChimeLocked() {
+        releaseActiveTrackLocked();
+        short[] pcm = generateCompletionChimePcm();
+        int bufferBytes = pcm.length * 2;
+
+        AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+
+        AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE_HZ)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build();
+
+        AudioTrack track = new AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build();
+
+        int written = track.write(pcm, 0, pcm.length);
+        if (written <= 0) {
+            track.release();
+            return;
+        }
+        track.play();
+        activeTrack = track;
+    }
+
+    private void releaseActiveTrackLocked() {
+        if (activeTrack != null) {
+            try {
+                if (activeTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                    activeTrack.stop();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                activeTrack.release();
+            } catch (Exception ignored) {
+            }
+            activeTrack = null;
         }
     }
 }

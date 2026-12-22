@@ -57,7 +57,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class AiChatActivity extends AppCompatActivity implements
+public class AiChatActivity extends BaseTriggerActivity implements
         GeminiChatManager.ChatListener,
         ChatMessageAdapter.OnRecipeProposalActionListener,
         ChatMessageAdapter.OnMealProposalActionListener,

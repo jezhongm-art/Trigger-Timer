@@ -555,15 +555,30 @@
                             android:src="@drawable/ic_volume_up"
                             app:tint="@color/accent_cyan" />
 
-                        <TextView
-                            android:id="@+id/tvFixedVolumeStatus"
+                        <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="固定音量: 60% (現在値で固定中)"
-                            android:textColor="@color/accent_cyan"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/tvFixedVolumeStatus"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="固定音量: 60% (現在値で固定中)"
+                                android:textColor="@color/accent_cyan"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvAudioOutputStatus"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="出力: スピーカー / 音量 --/--"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11sp" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <!-- Sub-Triggers Container (Dimmed/disabled when Master Switch is OFF) -->
@@ -825,7 +840,7 @@
                         android:lineSpacingExtra="2dp"
                         android:padding="8dp"
                         android:scrollbars="vertical"
-                        android:text="[Ready] EarFunイヤホンまたは端末音量キーで検知テストを行えます。"
+                        android:text="@string/log_console_ready"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
                 </LinearLayout>

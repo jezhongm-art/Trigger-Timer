@@ -26,11 +26,13 @@
 
     <!-- Verification & Log Section -->
     <string name="label_event_verification">イヤホン / 音量イベント検知ログ</string>
-    <string name="desc_event_verification">EarFun等のイヤホン音量操作の検知状況をリアルタイム表示</string>
+    <string name="desc_event_verification">イヤホンや端末の音量操作の検知状況をリアルタイム表示</string>
     <string name="last_event_none">待機中 (イヤホンの音量ボタンを押してください)</string>
     <string name="format_last_event">最後の検知: %1$s (%2$s)</string>
     <string name="format_detection_count">UP: %1$d回 / DOWN: %2$d回 (合計: %3$d回)</string>
     <string name="btn_clear_log">ログクリア</string>
+    <string name="log_console_ready">[Ready] イヤホンまたは端末の音量ボタンで検知テストを行えます。</string>
     <string name="service_notification_title">Trigger Timer 動作中</string>
     <string name="service_notification_desc">イヤホンの音量キーでタイマーを操作できます</string>
+    <string name="hint_recipe_set_complete">イヤホン音量UPでセット完了 → 休憩へ</string>
 </resources>

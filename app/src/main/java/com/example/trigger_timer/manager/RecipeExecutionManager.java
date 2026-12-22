@@ -227,7 +227,7 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     }
 
     /**
-     * Handles EarFun / System Volume UP action during recipe mode:
+     * Handles earphone / system Volume UP action during recipe mode:
      * - If in SET (active workout set): completes the set and immediately launches the REST interval timer!
      * - If in REST (timer interval): resumes timer if paused.
      */
@@ -251,7 +251,7 @@ public class RecipeExecutionManager implements TimerManager.TimerListener {
     }
 
     /**
-     * Handles EarFun / System Volume DOWN action during recipe mode:
+     * Handles earphone / system Volume DOWN action during recipe mode:
      * - Stops current countdown timer if active.
      */
     public synchronized void handleVolumeDownTrigger() {

@@ -4,18 +4,30 @@ import android.content.Context;
 import android.os.CountDownTimer;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 public class TimerManager {
     private static final String TAG = "TimerManager";
+    private static final long COUNTDOWN_TICK_INTERVAL_MS = 250L;
 
     public enum TimerState {
         IDLE,       // Initial state or ready
         RUNNING,    // Counting down
         FINISHING,  // 00:00 reached, playing feedback & ducking audio
         STOPPED     // Manually stopped
+    }
+
+    public interface Clock {
+        long elapsedRealtime();
+    }
+
+    public interface FeedbackBridge {
+        void playCompletionFeedback(Runnable onComplete);
+        void cancelFeedback();
     }
 
     public interface TimerListener {
@@ -31,10 +43,16 @@ public class TimerManager {
     private final CopyOnWriteArrayList<TimerListener> listeners = new CopyOnWriteArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    private Clock clock = SystemClock::elapsedRealtime;
+    private Consumer<Runnable> mainThreadPoster = null;
+    private FeedbackBridge feedbackBridgeForTesting = null;
+
     private CountDownTimer countDownTimer;
     private volatile TimerState currentState = TimerState.IDLE;
     private int totalSeconds = 30;
     private int remainingSeconds = 30;
+    private int lastNotifiedRemainingSeconds = -1;
+    private long endElapsedRealtimeMs = 0L;
 
     private TimerManager(Context context) {
         this.appContext = context != null ? context.getApplicationContext() : null;
@@ -53,6 +71,37 @@ public class TimerManager {
         return instance;
     }
 
+    public static int computeRemainingSeconds(long endElapsedRealtimeMs, long nowElapsedRealtimeMs) {
+        long remainingMs = Math.max(0L, endElapsedRealtimeMs - nowElapsedRealtimeMs);
+        return (int) Math.ceil(remainingMs / 1000.0);
+    }
+
+    public synchronized void setClockForTesting(Clock clock) {
+        this.clock = (clock != null) ? clock : SystemClock::elapsedRealtime;
+    }
+
+    public synchronized void setMainThreadPosterForTesting(Consumer<Runnable> poster) {
+        this.mainThreadPoster = poster;
+    }
+
+    public synchronized void setFeedbackBridgeForTesting(FeedbackBridge bridge) {
+        this.feedbackBridgeForTesting = bridge;
+    }
+
+    public synchronized void resetTestingHooks() {
+        this.clock = SystemClock::elapsedRealtime;
+        this.mainThreadPoster = null;
+        this.feedbackBridgeForTesting = null;
+    }
+
+    public synchronized void evaluateTickForTesting() {
+        handleTickInternal();
+    }
+
+    public synchronized void simulateFinishForTesting() {
+        handleFinishInternal();
+    }
+
     public void addListener(TimerListener listener) {
         if (listener != null && !listeners.contains(listener)) {
             listeners.add(listener);
@@ -64,13 +113,11 @@ public class TimerManager {
     }
 
     public synchronized void start(int seconds) {
-        // Prevent starting a new timer while finishing/playing completion feedback
         if (currentState == TimerState.FINISHING) {
             Log.w(TAG, "Cannot start timer while in FINISHING state.");
             return;
         }
 
-        // If already running with the exact same configuration, ignore duplicate trigger
         if (currentState == TimerState.RUNNING && this.totalSeconds == seconds && this.remainingSeconds == seconds) {
             Log.d(TAG, "Timer is already running at full duration, skipping redundant start.");
             return;
@@ -79,67 +126,98 @@ public class TimerManager {
         cancelInternal();
         this.totalSeconds = seconds;
         this.remainingSeconds = seconds;
+        this.lastNotifiedRemainingSeconds = seconds;
+        long millisInFuture = (long) seconds * 1000L;
+        this.endElapsedRealtimeMs = clock.elapsedRealtime() + millisInFuture;
         setState(TimerState.RUNNING);
 
         Log.d(TAG, "Starting timer: " + totalSeconds + "s");
 
-        mainHandler.post(() -> {
+        final int snapTotal = totalSeconds;
+        final int snapRemaining = remainingSeconds;
+        postToMain(() -> {
             for (TimerListener l : listeners) {
-                l.onTimerStarted(totalSeconds);
-                l.onTimerTick(remainingSeconds, totalSeconds);
+                l.onTimerStarted(snapTotal);
+                l.onTimerTick(snapRemaining, snapTotal);
             }
         });
 
-        long millisInFuture = (long) seconds * 1000L;
-        countDownTimer = new CountDownTimer(millisInFuture, 1000L) {
+        countDownTimer = new CountDownTimer(millisInFuture, COUNTDOWN_TICK_INTERVAL_MS) {
             @Override
             public void onTick(long millisUntilFinished) {
-                int secs = (int) Math.round((double) millisUntilFinished / 1000.0);
-                remainingSeconds = Math.max(0, secs);
-                mainHandler.post(() -> {
-                    for (TimerListener l : listeners) {
-                        l.onTimerTick(remainingSeconds, totalSeconds);
-                    }
-                });
+                handleTickInternal();
             }
 
             @Override
             public void onFinish() {
-                synchronized (TimerManager.this) {
-                    remainingSeconds = 0;
-                    setState(TimerState.FINISHING);
-                }
-                Log.d(TAG, "Timer reached 0:00 -> Transitioned to FINISHING");
-
-                mainHandler.post(() -> {
-                    for (TimerListener l : listeners) {
-                        l.onTimerTick(0, totalSeconds);
-                        l.onTimerFinished();
-                    }
-                });
-
-                if (appContext != null) {
-                    AudioFeedbackManager.getInstance(appContext).playTimerCompletionFeedback(() -> {
-                        synchronized (TimerManager.this) {
-                            if (currentState == TimerState.FINISHING) {
-                                setState(TimerState.IDLE);
-                                remainingSeconds = totalSeconds;
-                                Log.d(TAG, "Audio feedback finished -> Transitioned to IDLE");
-                            }
-                        }
-                    });
-                } else {
-                    synchronized (TimerManager.this) {
-                        if (currentState == TimerState.FINISHING) {
-                            setState(TimerState.IDLE);
-                            remainingSeconds = totalSeconds;
-                        }
-                    }
-                }
+                handleFinishInternal();
             }
         };
 
         countDownTimer.start();
+    }
+
+    private synchronized void handleTickInternal() {
+        if (currentState != TimerState.RUNNING) {
+            return;
+        }
+        int secs = computeRemainingSeconds(endElapsedRealtimeMs, clock.elapsedRealtime());
+        if (secs != lastNotifiedRemainingSeconds) {
+            remainingSeconds = secs;
+            lastNotifiedRemainingSeconds = secs;
+            final int snapRemaining = remainingSeconds;
+            final int snapTotal = totalSeconds;
+            postToMain(() -> {
+                for (TimerListener l : listeners) {
+                    l.onTimerTick(snapRemaining, snapTotal);
+                }
+            });
+        }
+    }
+
+    private void handleFinishInternal() {
+        final int snapTotal;
+        final boolean shouldNotifyZeroTick;
+        synchronized (this) {
+            if (currentState != TimerState.RUNNING) {
+                return;
+            }
+            remainingSeconds = 0;
+            shouldNotifyZeroTick = (lastNotifiedRemainingSeconds != 0);
+            lastNotifiedRemainingSeconds = 0;
+            snapTotal = totalSeconds;
+            setState(TimerState.FINISHING);
+        }
+        Log.d(TAG, "Timer reached 0:00 -> Transitioned to FINISHING");
+
+        postToMain(() -> {
+            for (TimerListener l : listeners) {
+                if (shouldNotifyZeroTick) {
+                    l.onTimerTick(0, snapTotal);
+                }
+                l.onTimerFinished();
+            }
+        });
+
+        Runnable onFeedbackDone = () -> {
+            synchronized (TimerManager.this) {
+                if (currentState == TimerState.FINISHING) {
+                    setState(TimerState.IDLE);
+                    remainingSeconds = totalSeconds;
+                    lastNotifiedRemainingSeconds = totalSeconds;
+                    Log.d(TAG, "Audio feedback finished -> Transitioned to IDLE");
+                }
+            }
+        };
+
+        FeedbackBridge bridge = feedbackBridgeForTesting;
+        if (bridge != null) {
+            bridge.playCompletionFeedback(onFeedbackDone);
+        } else if (appContext != null) {
+            AudioFeedbackManager.getInstance(appContext).playTimerCompletionFeedback(onFeedbackDone);
+        } else {
+            onFeedbackDone.run();
+        }
     }
 
     public synchronized void start() {
@@ -151,12 +229,17 @@ public class TimerManager {
         if (currentState != TimerState.RUNNING && currentState != TimerState.FINISHING) {
             return;
         }
+        boolean wasFinishing = (currentState == TimerState.FINISHING);
         cancelInternal();
+        if (wasFinishing) {
+            cancelFeedbackInternal();
+        }
         setState(TimerState.STOPPED);
         Log.d(TAG, "Timer stopped at " + remainingSeconds + "s");
-        mainHandler.post(() -> {
+        final int snapRemaining = remainingSeconds;
+        postToMain(() -> {
             for (TimerListener l : listeners) {
-                l.onTimerStopped(remainingSeconds);
+                l.onTimerStopped(snapRemaining);
             }
         });
     }
@@ -169,28 +252,42 @@ public class TimerManager {
         if (seconds <= 0) {
             seconds = (appContext != null) ? SettingsManager.getInstance(appContext).getDurationSeconds() : 30;
         }
+        boolean wasFinishing = (currentState == TimerState.FINISHING);
         cancelInternal();
+        if (wasFinishing) {
+            cancelFeedbackInternal();
+        }
         this.totalSeconds = seconds;
         this.remainingSeconds = seconds;
+        this.lastNotifiedRemainingSeconds = seconds;
         setState(TimerState.STOPPED);
 
         Log.d(TAG, "Restarted timer to pre-start state: " + remainingSeconds + "s (STOPPED)");
-        mainHandler.post(() -> {
+        final int snapRemaining = remainingSeconds;
+        final int snapTotal = totalSeconds;
+        postToMain(() -> {
             for (TimerListener l : listeners) {
-                l.onTimerTick(remainingSeconds, totalSeconds);
-                l.onTimerStopped(remainingSeconds);
+                l.onTimerTick(snapRemaining, snapTotal);
+                l.onTimerStopped(snapRemaining);
             }
         });
     }
 
     public synchronized void reset() {
+        boolean wasFinishing = (currentState == TimerState.FINISHING);
         cancelInternal();
+        if (wasFinishing) {
+            cancelFeedbackInternal();
+        }
         this.totalSeconds = (appContext != null) ? SettingsManager.getInstance(appContext).getDurationSeconds() : 30;
         this.remainingSeconds = totalSeconds;
+        this.lastNotifiedRemainingSeconds = totalSeconds;
         setState(TimerState.IDLE);
-        mainHandler.post(() -> {
+        final int snapRemaining = remainingSeconds;
+        final int snapTotal = totalSeconds;
+        postToMain(() -> {
             for (TimerListener l : listeners) {
-                l.onTimerTick(remainingSeconds, totalSeconds);
+                l.onTimerTick(snapRemaining, snapTotal);
             }
         });
     }
@@ -202,9 +299,12 @@ public class TimerManager {
         if (currentState != TimerState.RUNNING && currentState != TimerState.FINISHING) {
             this.totalSeconds = seconds;
             this.remainingSeconds = seconds;
-            mainHandler.post(() -> {
+            this.lastNotifiedRemainingSeconds = seconds;
+            final int snapRemaining = remainingSeconds;
+            final int snapTotal = totalSeconds;
+            postToMain(() -> {
                 for (TimerListener l : listeners) {
-                    l.onTimerTick(remainingSeconds, totalSeconds);
+                    l.onTimerTick(snapRemaining, snapTotal);
                 }
             });
         }
@@ -217,13 +317,31 @@ public class TimerManager {
         }
     }
 
+    private void cancelFeedbackInternal() {
+        FeedbackBridge bridge = feedbackBridgeForTesting;
+        if (bridge != null) {
+            bridge.cancelFeedback();
+        } else if (appContext != null) {
+            AudioFeedbackManager.getInstance(appContext).cancelFeedback();
+        }
+    }
+
     private void setState(TimerState state) {
         this.currentState = state;
-        mainHandler.post(() -> {
+        postToMain(() -> {
             for (TimerListener l : listeners) {
                 l.onTimerStateChanged(state);
             }
         });
+    }
+
+    private void postToMain(Runnable runnable) {
+        Consumer<Runnable> poster = mainThreadPoster;
+        if (poster != null) {
+            poster.accept(runnable);
+        } else {
+            mainHandler.post(runnable);
+        }
     }
 
     public synchronized TimerState getState() {

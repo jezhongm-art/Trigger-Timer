@@ -30,7 +30,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-public class RecipeEditActivity extends AppCompatActivity implements ExerciseEditAdapter.OnExerciseActionListener {
+public class RecipeEditActivity extends BaseTriggerActivity implements ExerciseEditAdapter.OnExerciseActionListener {
     public static final String EXTRA_RECIPE_ID = "extra_recipe_id";
 
     private TextInputEditText etRecipeName;

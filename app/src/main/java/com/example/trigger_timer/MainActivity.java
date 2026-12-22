@@ -8,7 +8,6 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.text.method.ScrollingMovementMethod;
 import android.util.Log;
-import android.view.KeyEvent;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.ImageView;
@@ -19,7 +18,6 @@ import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.appcompat.app.AppCompatActivity;
 import androidx.cardview.widget.CardView;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -36,6 +34,7 @@ import com.example.trigger_timer.model.TrainingRecipe;
 import com.example.trigger_timer.model.TrainingStep;
 import com.example.trigger_timer.model.TriggerEvent;
 import com.example.trigger_timer.service.TimerService;
+import com.example.trigger_timer.ui.BaseTriggerActivity;
 import com.example.trigger_timer.ui.RecipeListActivity;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -44,7 +43,7 @@ import com.google.android.material.materialswitch.MaterialSwitch;
 import java.util.List;
 import java.util.Locale;
 
-public class MainActivity extends AppCompatActivity implements
+public class MainActivity extends BaseTriggerActivity implements
         TimerManager.TimerListener,
         TriggerManager.TriggerListener,
         RecipeExecutionManager.RecipeExecutionListener {
@@ -75,6 +74,7 @@ public class MainActivity extends AppCompatActivity implements
     // UI Elements - Settings Cards
     private MaterialSwitch switchMasterTrigger;
     private TextView tvFixedVolumeStatus;
+    private TextView tvAudioOutputStatus;
     private LinearLayout layoutSubTriggers;
     private MaterialSwitch switchVolumeUp;
     private MaterialSwitch switchVolumeDown;
@@ -97,9 +97,14 @@ public class MainActivity extends AppCompatActivity implements
 
     private final ActivityResultLauncher<String> requestPermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), isGranted -> {
-                if (isGranted) {
-                    TimerService.startService(this);
+                if (!isGranted) {
+                    Toast.makeText(
+                            this,
+                            "通知権限が未許可のため通知は非表示になりますが、バックグラウンド監視を起動します（設定から許可を推奨）",
+                            Toast.LENGTH_LONG
+                    ).show();
                 }
+                TimerService.startService(this);
             });
 
     @Override
@@ -140,9 +145,18 @@ public class MainActivity extends AppCompatActivity implements
             triggerManager.stopMonitoring();
         }
 
+        if (settingsManager.isTriggerMasterEnabled() || timerManager.isRunning()) {
+            try {
+                TimerService.startService(this);
+            } catch (Exception e) {
+                Log.w(TAG, "Unable to ensure TimerService in onResume", e);
+            }
+        }
+
         // Single Source of Truth: Always synchronize UI based on current actual state
         syncTimerAndRecipeUI();
         updateMasterTriggerUI(settingsManager.isTriggerMasterEnabled());
+        updateAudioOutputStatusUI(triggerManager.getCurrentAudioOutputInfo());
         refreshVerificationUI();
     }
 
@@ -176,6 +190,7 @@ public class MainActivity extends AppCompatActivity implements
 
         switchMasterTrigger = findViewById(R.id.switchMasterTrigger);
         tvFixedVolumeStatus = findViewById(R.id.tvFixedVolumeStatus);
+        tvAudioOutputStatus = findViewById(R.id.tvAudioOutputStatus);
         layoutSubTriggers = findViewById(R.id.layoutSubTriggers);
         switchVolumeUp = findViewById(R.id.switchVolumeUp);
         switchVolumeDown = findViewById(R.id.switchVolumeDown);
@@ -197,6 +212,7 @@ public class MainActivity extends AppCompatActivity implements
         tvDurationSelected.setText(currentDuration + "秒");
         tvSetTime.setText(getString(R.string.format_set_time, currentDuration));
         updateMasterTriggerUI(settingsManager.isTriggerMasterEnabled());
+        updateAudioOutputStatusUI(triggerManager.getCurrentAudioOutputInfo());
     }
 
     private void setupListeners() {
@@ -278,12 +294,16 @@ public class MainActivity extends AppCompatActivity implements
 
     private void updateMasterTriggerUI(boolean isEnabled) {
         if (isEnabled) {
-            int percent = settingsManager.getFixedVolumePercent();
-            if (percent < 0) {
-                triggerManager.captureAndSaveFixedVolume();
-                percent = settingsManager.getFixedVolumePercent();
+            if (settingsManager.isFixedVolumeLockEnabled()) {
+                int percent = settingsManager.getFixedVolumePercent();
+                if (percent < 0) {
+                    triggerManager.captureAndSaveFixedVolume();
+                    percent = settingsManager.getFixedVolumePercent();
+                }
+                tvFixedVolumeStatus.setText("固定音量: " + (percent >= 0 ? percent + "%" : "現在値") + " (現在値で固定中)");
+            } else {
+                tvFixedVolumeStatus.setText("固定音量復元: OFF (音量フリー追従・境界回避のみ)");
             }
-            tvFixedVolumeStatus.setText("固定音量: " + (percent >= 0 ? percent + "%" : "現在値") + " (現在値で固定中)");
             tvFixedVolumeStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan));
             layoutSubTriggers.setAlpha(1.0f);
             switchVolumeUp.setEnabled(true);
@@ -294,6 +314,12 @@ public class MainActivity extends AppCompatActivity implements
             layoutSubTriggers.setAlpha(0.4f);
             switchVolumeUp.setEnabled(false);
             switchVolumeDown.setEnabled(false);
+        }
+    }
+
+    private void updateAudioOutputStatusUI(TriggerManager.AudioOutputInfo info) {
+        if (tvAudioOutputStatus != null && info != null) {
+            tvAudioOutputStatus.setText(info.formatDisplay());
         }
     }
 
@@ -338,7 +364,7 @@ public class MainActivity extends AppCompatActivity implements
                     tvRecipeStepBadge.setBackgroundResource(R.drawable.bg_badge_set);
                     tvRecipeStepBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_light));
                     tvTimerLabel.setText(exName + " (セット " + setNum + " 実施中)");
-                    tvSetTime.setText("EarFun音量UPでセット完了 → 休憩へ");
+                    tvSetTime.setText(R.string.hint_recipe_set_complete);
                     btnStart.setText("セット完了");
                     btnStart.setEnabled(true);
                     btnStop.setEnabled(false);
@@ -477,6 +503,9 @@ public class MainActivity extends AppCompatActivity implements
                 "Gemini AI 設定 (APIキー)",
                 "バイブレーション通知: " + (settingsManager.isVibrationEnabled() ? "ON" : "OFF"),
                 "サウンド通知: " + (settingsManager.isSoundEnabled() ? "ON" : "OFF"),
+                "音量を固定値へ自動復元: " + (settingsManager.isFixedVolumeLockEnabled() ? "ON" : "OFF"),
+                "無音・画面OFF互換モード: " + (settingsManager.isSilentKeepAliveEnabled() ? "ON" : "OFF"),
+                "イヤホンが反応しない場合のチェック",
                 "タイマーリセット"
         };
 
@@ -496,6 +525,18 @@ public class MainActivity extends AppCompatActivity implements
                         settingsManager.setSoundEnabled(newVal);
                         Toast.makeText(this, "サウンド: " + (newVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
                     } else if (which == 4) {
+                        boolean newVal = !settingsManager.isFixedVolumeLockEnabled();
+                        settingsManager.setFixedVolumeLockEnabled(newVal);
+                        updateMasterTriggerUI(settingsManager.isTriggerMasterEnabled());
+                        Toast.makeText(this, "音量の固定値自動復元: " + (newVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
+                    } else if (which == 5) {
+                        boolean newVal = !settingsManager.isSilentKeepAliveEnabled();
+                        settingsManager.setSilentKeepAliveEnabled(newVal);
+                        triggerManager.syncKeepAliveState();
+                        Toast.makeText(this, "無音・画面OFF互換モード: " + (newVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
+                    } else if (which == 6) {
+                        showEarphoneDiagnosticDialog();
+                    } else if (which == 7) {
                         timerManager.reset();
                         syncTimerAndRecipeUI();
                         Toast.makeText(this, "タイマーをリセットしました", Toast.LENGTH_SHORT).show();
@@ -505,25 +546,31 @@ public class MainActivity extends AppCompatActivity implements
                 .show();
     }
 
+    private void showEarphoneDiagnosticDialog() {
+        TriggerManager.AudioOutputInfo info = triggerManager.getCurrentAudioOutputInfo();
+        String message = "【現在のオーディオ状態】\n"
+                + info.formatDisplay() + " (範囲: " + info.getMinVolume() + "〜" + info.getMaxVolume() + ")\n"
+                + "マスター検知: " + (settingsManager.isTriggerMasterEnabled() ? "ON" : "OFF") + "\n"
+                + "固定音量復元: " + (settingsManager.isFixedVolumeLockEnabled() ? "ON" : "OFF") + "\n"
+                + "無音・画面OFF互換: " + (settingsManager.isSilentKeepAliveEnabled() ? "ON" : "OFF") + "\n\n"
+                + "【反応しない場合のチェック】\n"
+                + "1. イヤホン操作でスマホ画面の音量バーが動くか確認してください。動かない場合（イヤホン内部独立音量型）、OSへ信号が送られない仕様のため検知できません。\n"
+                + "2. Bluetooth端末では「開発者向けオプション → 絶対音量を無効にする」が OFF（絶対音量有効）であることを確認してください。\n"
+                + "3. 誤反応・不安定な場合は「音量を固定値へ自動復元」を OFF にしてお試しください。\n"
+                + "4. 無音時・画面OFF時に反応しない場合は「無音・画面OFF互換モード」を ON にしてください。";
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("イヤホン検知チェック")
+                .setMessage(message)
+                .setPositiveButton("閉じる", null)
+                .show();
+    }
+
     private void updateTimerDisplay(int remainingSeconds, int totalSeconds) {
         int minutes = remainingSeconds / 60;
         int seconds = remainingSeconds % 60;
         String formatted = String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds);
         tvTimerDisplay.setText(formatted);
-    }
-
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            int keyCode = event.getKeyCode();
-            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                boolean handled = triggerManager.handleKeyEvent(event);
-                if (handled) {
-                    return true;
-                }
-            }
-        }
-        return super.dispatchKeyEvent(event);
     }
 
     // ==========================================
@@ -593,6 +640,12 @@ public class MainActivity extends AppCompatActivity implements
         refreshVerificationUI();
     }
 
+    @Override
+    public void onAudioOutputChanged(TriggerManager.AudioOutputInfo info) {
+        updateAudioOutputStatusUI(info);
+        updateMasterTriggerUI(settingsManager.isTriggerMasterEnabled());
+    }
+
     private void refreshVerificationUI() {
         TriggerEvent lastEvent = triggerManager.getLastEvent();
         if (lastEvent != null) {
@@ -622,7 +675,7 @@ public class MainActivity extends AppCompatActivity implements
             sb.append(ev.toString()).append("\n");
         }
         if (history.isEmpty()) {
-            sb.append("[Ready] EarFunイヤホンまたは端末音量キーで検知テストを行えます。\n");
+            sb.append(getString(R.string.log_console_ready)).append("\n");
         }
         tvLogConsole.setText(sb.toString());
     }

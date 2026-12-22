@@ -16,6 +16,8 @@ public class SettingsManager {
     private static final String KEY_SOUND_ENABLED = "sound_enabled";
     private static final String KEY_FIXED_VOLUME_INDEX = "fixed_volume_index";
     private static final String KEY_FIXED_VOLUME_PERCENT = "fixed_volume_percent";
+    private static final String KEY_FIXED_VOLUME_LOCK_ENABLED = "fixed_volume_lock_enabled";
+    private static final String KEY_SILENT_KEEP_ALIVE_ENABLED = "silent_keep_alive_enabled";
 
     private static final int DEFAULT_DURATION = 30;
 
@@ -95,5 +97,21 @@ public class SettingsManager {
 
     public void setFixedVolumePercent(int percent) {
         preferences.edit().putInt(KEY_FIXED_VOLUME_PERCENT, percent).apply();
+    }
+
+    public boolean isFixedVolumeLockEnabled() {
+        return preferences.getBoolean(KEY_FIXED_VOLUME_LOCK_ENABLED, true);
+    }
+
+    public void setFixedVolumeLockEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_FIXED_VOLUME_LOCK_ENABLED, enabled).apply();
+    }
+
+    public boolean isSilentKeepAliveEnabled() {
+        return preferences.getBoolean(KEY_SILENT_KEEP_ALIVE_ENABLED, true);
+    }
+
+    public void setSilentKeepAliveEnabled(boolean enabled) {
+        preferences.edit().putBoolean(KEY_SILENT_KEEP_ALIVE_ENABLED, enabled).apply();
     }
 }
